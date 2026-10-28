@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to OutputSignatures.jl are documented here, newest first.
+
+Every landing that adds or changes public API (an export, a keyword, a method,
+or documented behaviour a dependant can rely on, such as a new `infer_call`
+rule) bumps the patch digit in `Project.toml` and adds its entry under a new
+heading at the top of this file. An entry that breaks something a dependant
+relies on says **Breaking:** and what to change. The minor digit, the breaking
+one in [semantic versioning](https://semver.org/) before 1.0, has not moved
+yet. A package that relies on a rule states the version that added it as its
+floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
+pins an older OutputSignatures commit is then refused when it resolves,
+instead of getting `:unknown` facts at run time.
+
+## 0.1.6
+
+- `infer_call` describes the comparisons `<`, `<=`, `>`, `>=`, `==` and `!=`
+  of two machine-real scalars: a `Bool` for every pair of types.
+- `infer_call` describes `ifelse(c, x, y)` with a `Bool` condition and
+  machine-real scalar branches. Branches of one type give that type. Branches
+  of different types leave the result's type to the condition's value, so the
+  result is `:unknown` with `scalar_info(Union{A,B})`: a scalar of one of the
+  two types.
+- Their broadcasts follow the broadcast rule: scalar-only broadcasts are
+  scalars with axes `()`, and a `Bool` result over arrays is a `BitArray`.
+  `ifelse.(mask, x, y)` over arrays with branches of different types is
+  `:unknown` with the broadcast axes, the standard-array family and element
+  type bound `typejoin(A, B)`, because Base widens such a result from its
+  values (`ifelse.([true, false], 1, 2.0)` is a `Vector{Real}`,
+  `ifelse.([true, true], 1, 2.0)` a `Vector{Int64}`).
+
+## 0.1.5
+
+- `hcat`/`vcat` keep the result's axes and container family for array parts
+  of any element type; the element type is still promoted only over
+  machine-real parts, otherwise the result is `:unknown` with element type
+  `Any`.
+
+## 0.1.4
+
+- `cumsum`/`cumprod` keep their operand's axes: a vector with or without
+  `dims`, and any standard array or row vector over a known integer `dims`.
+
+## 0.1.3
+
+- The remaining scalar functions and reductions of RKPPL's assignment
+  functions: `log10`, `log1p`, `expm1`, `abs`, `tanh`, `minimum`, `maximum`,
+  Statistics' `var`, and LogExpFunctions' `logaddexp` and `logistic` (a new
+  weak-dependency extension).
+
+## 0.1.2
+
+- `SymbolicAxis` and the matrix, product, concatenation and reduction rules
+  RKPPL's declaration shape inference needs, with the adjoint/transpose
+  row-vector families.
+
+## 0.1.1
+
+- The metadata API: `ValueInfo`, `CallInfo` and `infer_call`.

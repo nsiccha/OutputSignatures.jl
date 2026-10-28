@@ -631,7 +631,7 @@ end
 # With a Union element result, Base allocates from the first element's type
 # and widens with promote_typejoin as other types appear, so the result's
 # eltype is one of the Union's types (Bool may still pack a BitArray) or
-# their typejoin, as for an empty result.
+# their typejoin, which an empty result also takes.
 _widened_eltype(::Nothing) = Any
 _widened_eltype(T::Type) = isconcretetype(T) ? T : typejoin(Base.uniontypes(T)...)
 
