@@ -500,6 +500,91 @@ end
     @test infer_call(logaddexp, ValueInfo[vector_info(Float64, 2), vector_info(Float64, 2)]).status === :unknown
 end
 
+const COMPARISONS = (<, <=, >, >=, ==, !=)
+
+@testset "comparisons and ifelse: element types match Julia" begin
+    for T in MACHINE_TYPES, S in MACHINE_TYPES
+        for f in COMPARISONS
+            r = infer_call(f, ValueInfo[value_info(one(T)), value_info(zero(S))])
+            @test r.status === :supported && type_bound(r.value) === typeof(f(one(T), zero(S)))
+        end
+        # ifelse returns a branch itself, so only equal branch types are exact.
+        for c in (true, false)
+            r = infer_call(ifelse, ValueInfo[value_info(c), value_info(one(T)), value_info(zero(S))])
+            y = ifelse(c, one(T), zero(S))
+            @test r.status === (T === S ? :supported : :unknown)
+            @test y isa type_bound(r.value) && value_axes(r.value) == () && r.value.family === :scalar
+            T === S && @test type_bound(r.value) === T
+        end
+    end
+    # Each broadcast compiles per type pair, so these use fewer types, and
+    # two comparisons stand for the six, which share one rule.
+    types = (Bool, Int8, Int64, UInt8, Float16, Float32, Float64)
+    for T in types, S in types
+        for f in (<, ==)
+            br = infer_call(broadcast, ValueInfo[known_info(f), value_info([one(T), zero(T)]), value_info(zero(S))])
+            y = f.([one(T), zero(T)], zero(S))
+            @test br.status === :supported && type_bound(br.value) === typeof(y) && element_type(br.value) === eltype(y)
+        end
+        # With branches of different types, Base allocates from the first
+        # element's type and widens: the masks reach each container it picks.
+        for mask in (Bool[], [true], [false], [true, false], [false, true], [true, true], trues(2))
+            x = fill(one(T), length(mask))
+            for (p, q) in ((x, zero(S)), (one(S), x), (one(T), zero(S)))
+                r = infer_call(broadcast, ValueInfo[known_info(ifelse), value_info(mask), value_info(p), value_info(q)])
+                y = ifelse.(mask, p, q)
+                @test r.status === (T === S ? :supported : :unknown)
+                @test y isa type_bound(r.value) && eltype(y) <: element_type(r.value)
+                @test value_axes(r.value) == axes(y) && value_info(y).family === r.value.family
+                T === S && @test type_bound(r.value) === typeof(y) && element_type(r.value) === eltype(y)
+            end
+        end
+    end
+    for T in SHAPE_TYPES, S in (Bool, Int8, Float64)
+        bc(f, xs...) = call(broadcast, Known(f), xs...)
+        for f in (<, ==)
+            check_case(call(f, scalar(T), scalar(S)))
+            check_case(bc(f, scalar(T), scalar(S)))
+            check_case(bc(f, arr(T, :m, :n), arr(S, :m)))
+            check_case(bc(f, arr(T, :n; container=:view), scalar(S)))
+            check_case(bc(f, flip(adjoint, arr(T, :n)), scalar(S)); status=:unknown)
+            check_case(bc(f, arr(T, 2), arr(S, 3)); status=:incompatible)
+        end
+        exact = T === S ? :supported : :unknown
+        # `>` and `>=` of ones pick the second and the first branch.
+        for cond in (bc(>, arr(T, :n), scalar(S)), bc(>=, arr(T, :n), scalar(S)))
+            check_case(bc(ifelse, cond, arr(T, :n), scalar(T)))
+            check_case(bc(ifelse, cond, arr(T, :n, :p; container=:view), scalar(S)); status=exact, family=true)
+            check_case(bc(ifelse, cond, scalar(T), arr(S, :n)); status=exact, family=true)
+        end
+        for c in (scalar(Bool), bc(<, scalar(T), scalar(S)), bc(<=, scalar(T), scalar(S)))
+            check_case(call(ifelse, c, scalar(T), scalar(S)); status=exact, family=true)
+            check_case(bc(ifelse, c, scalar(T), scalar(S)); status=exact, family=true)
+        end
+        check_case(bc(ifelse, flip(adjoint, arr(Bool, :n)), flip(adjoint, arr(T, :n)), scalar(S)); status=:unknown)
+        check_case(bc(ifelse, arr(Bool, 2), arr(T, 3), scalar(S)); status=:incompatible)
+    end
+    # RKPPL's `s = ifelse.(a .> 0, a, b)` read in `x[rows] .+ b .* s`.
+    a, b = scalar(Float64), scalar(Float64)
+    s = call(broadcast, Known(ifelse), call(broadcast, Known(>), a, Known(0)), a, b)
+    check_case(s)
+    check_case(call(broadcast, Known(+), call(getindex, arr(Float64, :n), arr(Int, :k)), call(broadcast, Known(*), b, s)))
+    f64 = scalar_info(Float64)
+    # One operand builds a Base.Fix2; undotted array comparisons have no rule.
+    @test infer_call(<, ValueInfo[f64]).status === :unknown
+    @test infer_call(==, ValueInfo[vector_info(Float64, 2), vector_info(Float64, 2)]).status === :unknown
+    @test infer_call(<, ValueInfo[scalar_info(BigFloat), f64]).status === :unknown
+    # ifelse takes a Bool condition (another type is a MethodError) and the
+    # rule machine-real scalar branches.
+    @test try ifelse(1, 2.0, 3.0); false catch e; e isa MethodError end
+    @test infer_call(ifelse, ValueInfo[scalar_info(Int), f64, f64]).status === :unknown
+    @test infer_call(ifelse, ValueInfo[scalar_info(Bool), f64]).status === :unknown
+    @test infer_call(ifelse, ValueInfo[scalar_info(Bool), scalar_info(BigFloat), f64]).status === :unknown
+    @test infer_call(ifelse, ValueInfo[scalar_info(Bool), vector_info(Float64, 2), vector_info(Float64, 2)]).status === :unknown
+    r = infer_call(broadcast, ValueInfo[known_info(ifelse), vector_info(Int, 3), f64, f64])
+    @test r.status === :unknown && element_type(r.value) === Any
+end
+
 @testset "cumsum and cumprod element types match Julia" begin
     types = (Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16,
              UInt32, UInt64, UInt128, Float16, Float32, Float64)

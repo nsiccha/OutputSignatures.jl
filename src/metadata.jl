@@ -307,6 +307,9 @@ end
 
 # Type algebra is only applied to Base's closed primitive numeric families.
 # No promote_op/return_type, exemplar arithmetic, or user promotion method runs.
+# A rule gives the result's exact type or, where the operand values pick it
+# (ifelse with branches of different types), the Union of the machine types
+# the result may have; `nothing` means no rule.
 _scalar_type(@nospecialize(f), ::Vector{Type}) = nothing
 _scalar_result_type(@nospecialize(f), args::Vector{ValueInfo}) =
     _scalar_type(f, Type[element_type(v) for v in args])
@@ -374,6 +377,17 @@ _arithmetic_type(f::Union{typeof(/),typeof(^)}, ts::Vector{Type}) =
 _arithmetic_type(f::_Unary, ts::Vector{Type}) =
     length(ts) == 1 ? _unary_type(f, ts[1]) : nothing
 
+# Comparing two machine reals gives a Bool for every pair of types (Base
+# compares mixed signed, unsigned and floating values exactly). One operand
+# would instead build a Base.Fix2.
+const _Comparison = Union{typeof(<),typeof(<=),typeof(>),typeof(>=),typeof(==),typeof(!=)}
+_scalar_type(::_Comparison, ts::Vector{Type}) = length(ts) == 2 && all(_machine, ts) ? Bool : nothing
+
+# Base's ifelse(::Bool, x, y) returns x or y itself, so branches of different
+# types leave the result's type to the condition's value.
+_scalar_type(::typeof(ifelse), ts::Vector{Type}) =
+    length(ts) == 3 && ts[1] === Bool && _machine(ts[2]) && _machine(ts[3]) ? Union{ts[2],ts[3]} : nothing
+
 # ── arithmetic: scalars, then the array methods of the same functions ───
 
 # A scalar function's scalar call follows its type algebra; array operands
@@ -382,9 +396,13 @@ _arithmetic_type(f::_Unary, ts::Vector{Type}) =
 function _scalar_function_call(@nospecialize(f), args::Vector{ValueInfo})
     all(_is_scalar, args) || return _array_call(f, args)
     T = _scalar_result_type(f, args)
-    T === nothing ? _unknown("no scalar rule for these operand types or arity") : _supported(scalar_info(T))
+    T === nothing ? _unknown("no scalar rule for these operand types or arity") : _scalar_value(T)
 end
-_infer_call(f::_Arithmetic, args::Vector{ValueInfo}) = _scalar_function_call(f, args)
+# A Union result type is only a bound: the operand values pick one of its types.
+_scalar_value(T::Type) = isconcretetype(T) ? _supported(scalar_info(T)) :
+    _unknown("the result type depends on the operand values", scalar_info(T))
+_infer_call(f::Union{_Arithmetic,_Comparison,typeof(ifelse)}, args::Vector{ValueInfo}) =
+    _scalar_function_call(f, args)
 _array_call(@nospecialize(f), ::Vector{ValueInfo}) =
     _unknown("this operation has no rule for array operands")
 
@@ -592,11 +610,11 @@ function _infer_call(::typeof(broadcast), args::Vector{ValueInfo})
     T = _scalar_result_type(f.value, operands)
     arrays = filter(_array, operands)
     isempty(arrays) && return T === nothing ?
-        _unknown("no scalar broadcast rule") : _supported(scalar_info(T))
+        _unknown("no scalar broadcast rule") : _scalar_value(T)
     N = maximum(value_rank, arrays)
     axs = map(d -> _broadcast_axis(Any[value_axes(v)[d] for v in arrays if value_rank(v) >= d]), Tuple(1:N))
     any(a -> a === _CONFLICT, axs) && return _incompatible("broadcast axes are incompatible")
-    E = T === nothing ? Any : T
+    E = _widened_eltype(T)
     # broadcast(f, ...) over row vectors of one kind (and scalars) returns that
     # row kind, whereas dot syntax materializes a Matrix; neither is promised.
     kind = arrays[1].family
@@ -606,8 +624,16 @@ function _infer_call(::typeof(broadcast), args::Vector{ValueInfo})
     end
     T === nothing && return _unknown("broadcast element result type is unknown",
                                      _array_result(Any, axs; container_type=AbstractArray{<:Any,N}))
+    isconcretetype(T) || return _unknown("the broadcast element type depends on the operand values",
+                                         _array_result(E, axs; container_type=AbstractArray{<:E,N}))
     _supported(_array_result(T, axs; container_type=_materialized(T, N)))
 end
+# With a Union element result, Base allocates from the first element's type
+# and widens with promote_typejoin as other types appear, so the result's
+# eltype is one of the Union's types (Bool may still pack a BitArray) or
+# their typejoin, which an empty result also takes.
+_widened_eltype(::Nothing) = Any
+_widened_eltype(T::Type) = isconcretetype(T) ? T : typejoin(Base.uniontypes(T)...)
 
 # ── reductions ──────────────────────────────────────────────────────────
 

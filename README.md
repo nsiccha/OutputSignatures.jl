@@ -12,7 +12,7 @@ output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
 alloc_output(f, x, args...)       # -> similar(x, eltype, size)
 ```
 
-## Metadata queries (v0.1.5)
+## Metadata queries (v0.1.6)
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -101,6 +101,9 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `sqrt`, `tanh`, `abs`, and their broadcasts over standard arrays of any
   rank; with the LogExpFunctions extension also `logistic` and two-argument
   `logaddexp`;
+- the comparisons `<`, `<=`, `>`, `>=`, `==`, `!=` of two scalars (a `Bool`),
+  `ifelse` with a `Bool` condition and scalar branches, and their broadcasts
+  (a `Bool` broadcast over arrays is a `BitArray`);
 - Julia's `Base.literal_pow` for a known `^` and integer `Val` exponent;
 - indexing: one linear index or one index per axis, each a machine integer,
   `:` (`known_info(:)`), or a standard integer array (Boolean masks keep
@@ -133,7 +136,12 @@ is the boundary where these Base rules apply; custom numerical types require
 their own justified rules, not guessed promotion. Where Julia's own result
 type depends on the Julia version or on runtime sizes, the fact stays unknown:
 the dot product of two `Bool` vectors, and the element type of a chained
-product with `Bool` operands. `broadcast(f, v', 1)` returns a row vector
+product with `Bool` operands. `ifelse` returns one of its branches itself, so
+with branches of different types the condition's value picks the result's
+type: the result is `:unknown` with `scalar_info(Union{A,B})`, and its
+broadcast over arrays keeps the axes with element type bound `typejoin(A, B)`,
+because Base widens that result from its values (`ifelse.([true, false], 1,
+2.0)` is a `Vector{Real}`). `broadcast(f, v', 1)` returns a row vector
 whereas `v' .+ 1` returns a `Matrix`, so a broadcast over row vectors and
 scalars only keeps partial facts.
 Literal powers retain Julia's special semantics: `Int8[2] .^ -1` produces
@@ -229,13 +237,8 @@ The allocation API preallocates from an actual first input. It cannot propagate
 signatures through a graph whose intermediate arrays do not exist yet.
 ReactiveKernels (RK) and ReactiveKernelsPPL (RKPPL) need a separate, uniform
 metadata query. The bounded foundation above is implemented in `v0.1.1`;
-`v0.1.2` adds symbolic axes and the matrix, product, concatenation and
-reduction rules RKPPL's declaration shape inference needs, `v0.1.3` the
-remaining scalar functions and reductions of RKPPL's assignment functions
-(`log10`, `log1p`, `expm1`, `abs`, `tanh`, `logaddexp`, `logistic`, `var`,
-`minimum`, `maximum`), `v0.1.4` `cumsum`/`cumprod`, and `v0.1.5` keeps
-concatenation shapes for array parts of any element type. The following
-remains the broader target and incremental migration scope; tuple components
+[CHANGELOG.md](CHANGELOG.md) lists the rules each later version adds for
+RKPPL's declaration shape inference. The following remains the broader target and incremental migration scope; tuple components
 and arithmetic between dimension names are not implemented yet.
 
 **Rules for the new query:**
