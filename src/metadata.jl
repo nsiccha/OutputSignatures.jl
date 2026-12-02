@@ -549,7 +549,7 @@ _position(i::ValueInfo) =
     _is_scalar(i) && _machine(type_bound(i)) && type_bound(i) <: Integer && type_bound(i) !== Bool
 _integer_array(i::ValueInfo) = _array(i) && _machine(element_type(i)) && element_type(i) <: Integer
 
-function _indexed_row(a::ValueInfo, ax)
+@inline function _indexed_row(a::ValueInfo, ax)
     T = element_type(a)
     isconcretetype(T) && return _row_result(a.family, T, ax)
     _row_result(a.family, T, ax; container_type=AbstractMatrix{<:T})
