@@ -219,8 +219,7 @@ _matrix(v::ValueInfo) = v.family === :standard_array && value_rank(v) == 2
 _element_info(T::Type) = T <: Number ? scalar_info(T) : ValueInfo(type_bound=T)
 _array_result(T::Type, axs::Tuple; container_type::Type) =
     ValueInfo(container_type, T, axs, UnknownValue(), :standard_array)
-_row_result(kind::Symbol, T::Type, ax;
-            container_type::Type=isconcretetype(T) ? AbstractMatrix{T} : AbstractMatrix{<:T}) =
+_row_result(kind::Symbol, T::Type, ax; container_type::Type=AbstractMatrix{T}) =
     ValueInfo(container_type, T, (Base.OneTo(1), ax), UnknownValue(), kind)
 # Base materializes elementwise results as Arrays, packing Bool into BitArrays.
 # Arithmetic on a wrapper such as a flipped matrix may keep the wrapper, so
@@ -550,6 +549,12 @@ _position(i::ValueInfo) =
     _is_scalar(i) && _machine(type_bound(i)) && type_bound(i) <: Integer && type_bound(i) !== Bool
 _integer_array(i::ValueInfo) = _array(i) && _machine(element_type(i)) && element_type(i) <: Integer
 
+function _indexed_row(a::ValueInfo, ax)
+    T = element_type(a)
+    isconcretetype(T) && return _row_result(a.family, T, ax)
+    _row_result(a.family, T, ax; container_type=AbstractMatrix{<:T})
+end
+
 # Julia's result has, per index, nothing for a position, the indexed axis for
 # `:`, and the index array's own axes for an integer gather. A single index is
 # linear over all axes. A Boolean mask selects a value-dependent count.
@@ -563,10 +568,10 @@ function _infer_call(::typeof(getindex), args::Vector{ValueInfo})
     # as a row of the gathered parent; other index types use Base's method.
     if _row(a) && length(idx) == 2 && type_bound(idx[1]) === Colon
         j = idx[2]
-        type_bound(j) === Colon && return _supported(_row_result(a.family, T, value_axes(a)[2]))
+        type_bound(j) === Colon && return _supported(_indexed_row(a, value_axes(a)[2]))
         if _integer_array(j) && element_type(j) === Int
             value_rank(j) == 1 || return _unknown("a row gathered by an Int matrix becomes an adjoint matrix")
-            return _supported(_row_result(a.family, T, value_axes(j)[1]))
+            return _supported(_indexed_row(a, value_axes(j)[1]))
         end
     end
     if length(idx) == 1
