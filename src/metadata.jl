@@ -219,7 +219,7 @@ _matrix(v::ValueInfo) = v.family === :standard_array && value_rank(v) == 2
 _element_info(T::Type) = T <: Number ? scalar_info(T) : ValueInfo(type_bound=T)
 _array_result(T::Type, axs::Tuple; container_type::Type) =
     ValueInfo(container_type, T, axs, UnknownValue(), :standard_array)
-_row_result(kind::Symbol, T::Type, ax; container_type::Type=AbstractMatrix{T}) =
+_row_result(kind::Symbol, T::Type, ax; container_type::Type=AbstractMatrix{<:T}) =
     ValueInfo(container_type, T, (Base.OneTo(1), ax), UnknownValue(), kind)
 # Base materializes elementwise results as Arrays, packing Bool into BitArrays.
 # Arithmetic on a wrapper such as a flipped matrix may keep the wrapper, so
@@ -447,15 +447,16 @@ function _unary_array(::typeof(+), a::ValueInfo, T::Type)
 end
 
 # Scalar scaling (`s * A`, `A * s`, `A / s`) is elementwise and keeps A's kind.
-function _scaled(a::ValueInfo, s::ValueInfo, T::Type)
+function _scaled(f, a::ValueInfo, s::ValueInfo)
     _machine_operands(ValueInfo[a, s]) || return _unknown("scaling requires machine-real operands")
+    T = _binary_type(f, element_type(a), element_type(s))
     _supported(_rebuilt(a, T))
 end
 function _array_call(f::typeof(/), args::Vector{ValueInfo})
     length(args) == 2 && _array(args[1]) && _is_scalar(args[2]) ||
         return _unknown("undotted / covers an array divided by a scalar")
     a, s = args
-    _scaled(a, s, _binary_type(f, element_type(a), element_type(s)))
+    _scaled(f, a, s)
 end
 
 # Each binary product follows LinearAlgebra's method for its operand kinds.
@@ -463,8 +464,8 @@ function _product(a::ValueInfo, b::ValueInfo)
     _machine_operands(ValueInfo[a, b]) || return _unknown("products require standard machine-real operands")
     A, B = element_type(a), element_type(b)
     _is_scalar(a) && _is_scalar(b) && return _supported(scalar_info(_binary_type(*, A, B)))
-    _is_scalar(a) && return _scaled(b, a, _binary_type(*, A, B))
-    _is_scalar(b) && return _scaled(a, b, _binary_type(*, A, B))
+    _is_scalar(a) && return _scaled(*, b, a)
+    _is_scalar(b) && return _scaled(*, a, b)
     P = _matprod_type(A, B)
     ra, rb = value_axes(a), value_axes(b)
     if _row(a)
@@ -499,9 +500,15 @@ _contracted(x, y, result) = _equal_axis(Any[x, y]) === _CONFLICT ?
 # Bool operands mix additions into some orders but not others.
 function _array_call(::typeof(*), args::Vector{ValueInfo})
     length(args) >= 2 || return _unknown("a product needs at least two operands")
+    # A later custom operand can select its own multi-argument method, so a
+    # prefix's shape conflict says nothing about the complete call in that case.
+    _machine_operands(args) || return _unknown("products require standard machine-real operands")
     result = _product(args[1], args[2])
     for b in args[3:end]
-        result.status === :supported || return result
+        result.status === :incompatible && return result
+        # Partial facts describe this intermediate only. In particular a Bool
+        # dot product is scalar, but multiplying it by an array is not.
+        result.status === :supported || return _unknown("an intermediate product has unknown metadata")
         result = _product(result.value, b)
     end
     length(args) > 2 && result.status === :supported && any(v -> element_type(v) === Bool, args) &&
