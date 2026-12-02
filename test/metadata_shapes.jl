@@ -162,9 +162,10 @@ end
         check_case(call(getindex, arr(T, 0, :n), c))
         for f in (adjoint, transpose)
             row = flip(f, v)
-            for args in ((i, c), (c, i), (c, c), (g,), (c,), (i, g), (c, g), (c, h), (g, c), (G,))
+            for args in ((i, c), (c, i), (c, c), (g,), (c,), (i, g), (c, g), (g, c), (G,))
                 check_case(call(getindex, row, args...))
             end
+            check_case(call(getindex, row, c, h); status=:unknown)
             check_case(call(getindex, row, c, G); status=:unknown)
         end
         mask = arr(Bool, :m)

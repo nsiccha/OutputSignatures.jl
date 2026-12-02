@@ -450,6 +450,10 @@ end
 function _scaled(f, a::ValueInfo, s::ValueInfo)
     _machine_operands(ValueInfo[a, s]) || return _unknown("scaling requires machine-real operands")
     T = _binary_type(f, element_type(a), element_type(s))
+    # Bool scaling can materialize either Array or BitArray across supported
+    # Julia versions. Its element type, axes and array family remain exact.
+    T === Bool && !_row(a) && return _supported(_array_result(T, value_axes(a);
+        container_type=AbstractArray{Bool,value_rank(a)}))
     _supported(_rebuilt(a, T))
 end
 function _array_call(f::typeof(/), args::Vector{ValueInfo})
@@ -564,14 +568,18 @@ function _infer_call(::typeof(getindex), args::Vector{ValueInfo})
     idx = args[2:end]
     _array(a) || return _unknown("indexing requires a standard Base array")
     T = element_type(a)
-    # LinearAlgebra re-wraps `row[:, :]` and `row[:, I::AbstractArray{Int}]`
-    # as a row of the gathered parent; other index types use Base's method.
+    # Int gathers preserve the row wrapper on every supported Julia version.
+    # Other signed integers also preserve it in newer LinearAlgebra versions,
+    # so their result cannot promise either the row or standard-array family.
     if _row(a) && length(idx) == 2 && type_bound(idx[1]) === Colon
         j = idx[2]
         type_bound(j) === Colon && return _supported(_indexed_row(a, value_axes(a)[2]))
-        if _integer_array(j) && element_type(j) === Int
-            value_rank(j) == 1 || return _unknown("a row gathered by an Int matrix becomes an adjoint matrix")
-            return _supported(_indexed_row(a, value_axes(j)[1]))
+        if _integer_array(j) && element_type(j) <: Signed
+            value_rank(j) == 1 || return _unknown("a row gathered by a signed-integer array can change rank")
+            element_type(j) === Int && return _supported(_indexed_row(a, value_axes(j)[1]))
+            return _unknown("the family of a row gathered by non-Int signed integers is version dependent",
+                ValueInfo(type_bound=AbstractMatrix{<:T}, element_type=T,
+                          axes=(Base.OneTo(1), value_axes(j)[1])))
         end
     end
     if length(idx) == 1

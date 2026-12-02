@@ -13,6 +13,16 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.8
+
+- Boolean scalar scaling keeps exact element and shape facts while allowing
+  either an ordinary array or a `BitArray`, matching current Julia behavior.
+- **Breaking:** gathering a row with a non-`Int` signed-integer vector returns
+  `:unknown` with element and shape bounds. Julia versions differ on whether
+  the result keeps its row wrapper, so consumers must not treat it as a
+  standard matrix. Higher-rank signed gathers also return `:unknown` because
+  the result rank can differ. Ordinary `Int` vector gathers remain supported.
+
 ## 0.1.7
 
 - Correct product-chain metadata: partial facts about an intermediate product

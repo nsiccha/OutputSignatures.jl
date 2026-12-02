@@ -97,3 +97,77 @@ end
         end
     end
 end
+
+@testitem "Row gathers retain only version-independent facts" begin
+    using LinearAlgebra
+
+    signed_types = (Int8, Int16, Int32, Int64, Int128)
+    for flip in (adjoint, transpose), x in (Bool[1, 0, 1], Float64[1, 2, 3])
+        row = flip(x)
+        for I in signed_types, indices in (I[], I[3, 1], reshape(I[3, 1], 1, 2))
+            result = infer_call(getindex, ValueInfo[value_info(row), known_info(:), value_info(indices)])
+            actual = row[:, indices]
+            @test actual isa type_bound(result.value)
+            @test eltype(actual) <: element_type(result.value)
+            if indices isa Vector
+                @test value_axes(result.value) == axes(actual)
+                if I === Int
+                    @test result.status === :supported
+                    @test result.value.family === value_info(actual).family
+                else
+                    @test result.status === :unknown
+                    @test result.value.family === :unknown
+                    # The gathered result can be a matrix or a row vector;
+                    # its product with a vector cannot claim one result rank.
+                    product = infer_call(*, ValueInfo[result.value, vector_info(Float64, length(indices))])
+                    @test product.status === :unknown
+                    @test value_axes(product.value) === nothing
+                end
+            else
+                @test result.status === :unknown
+                @test value_axes(result.value) === nothing
+            end
+        end
+        # Unsigned gathers use the ordinary indexing rule on all versions.
+        for indices in (UInt8[3, 1], reshape(UInt8[3, 1], 1, 2))
+            result = infer_call(getindex, ValueInfo[value_info(row), known_info(:), value_info(indices)])
+            actual = row[:, indices]
+            @test result.status === :supported
+            @test actual isa type_bound(result.value)
+            @test value_axes(result.value) == axes(actual)
+            @test result.value.family === value_info(actual).family
+        end
+    end
+end
+
+@testitem "Boolean scaling allows both materialized array types" begin
+    using LinearAlgebra
+
+    for dims in ((0,), (3,), (0, 2), (2, 3), (2, 1, 3))
+        plain, packed = fill(true, dims), trues(dims)
+        for a in (plain, packed, view(plain, axes(plain)...), view(packed, axes(packed)...)), s in (false, true)
+            for args in ((s, a), (a, s))
+                result = infer_call(*, ValueInfo[value_info(x) for x in args])
+                actual = *(args...)
+                @test result.status === :supported
+                @test actual isa type_bound(result.value)
+                @test element_type(result.value) === eltype(actual) === Bool
+                @test value_axes(result.value) == axes(actual)
+                @test result.value.family === value_info(actual).family
+            end
+        end
+    end
+    # Row families and non-Bool scaling retain their more precise facts.
+    for flip in (adjoint, transpose), args in ((true, flip(Bool[1, 0])), (flip(Bool[1, 0]), true))
+        result = infer_call(*, ValueInfo[value_info(x) for x in args])
+        actual = *(args...)
+        @test result.status === :supported
+        @test actual isa type_bound(result.value)
+        @test result.value.family === value_info(actual).family
+    end
+    result = infer_call(*, ValueInfo[scalar_info(Float64), vector_info(Bool, 3; container_type=Vector{Bool})])
+    @test result.status === :supported && type_bound(result.value) === Vector{Float64}
+    broadcast_result = infer_call(broadcast, ValueInfo[known_info(*), scalar_info(Bool),
+                                                     vector_info(Bool, 3; container_type=Vector{Bool})])
+    @test broadcast_result.status === :supported && type_bound(broadcast_result.value) === BitVector
+end
