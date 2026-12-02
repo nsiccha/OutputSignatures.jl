@@ -13,6 +13,19 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.7
+
+- Correct product-chain metadata: partial facts about an intermediate product
+  no longer describe the entire chain. All operands must satisfy the standard
+  machine-real boundary before a prefix's shape conflict is reported.
+- Array-division metadata checks that boundary before computing promotion, so
+  queries do not invoke custom numerical promotion rules.
+- Row-vector indexing preserves a partial element-type bound rather than
+  turning an unknown element type into an exact `AbstractMatrix{Any}`.
+- Quantile allocation signatures account for probability types, including
+  wider floating probabilities and integer probabilities. Other numerical
+  types use allocation-only inference, without evaluating the quantile.
+
 ## 0.1.6
 
 - `infer_call` describes the comparisons `<`, `<=`, `>`, `>=`, `==` and `!=`
