@@ -12,7 +12,7 @@ output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
 alloc_output(f, x, args...)       # -> similar(x, eltype, size)
 ```
 
-## Metadata queries (v0.1.7)
+## Metadata queries (v0.1.8)
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -107,7 +107,10 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
 - Julia's `Base.literal_pow` for a known `^` and integer `Val` exponent;
 - indexing: one linear index or one index per axis, each a machine integer,
   `:` (`known_info(:)`), or a standard integer array (Boolean masks keep
-  rank with an unknown length);
+  rank with an unknown length). A row gathered with a non-`Int` signed vector
+  keeps element and shape bounds but returns `:unknown`: its row versus
+  matrix family differs across Julia versions. Higher-rank signed row gathers
+  also leave the result rank unknown;
 - `length`, `adjoint`, `transpose`;
 - `*` for scalar × array, matrix–vector, matrix–matrix, row-vector products
   (dot, row × matrix, outer products) and chains of these; undotted
@@ -127,6 +130,8 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
 
 Arithmetic rules account for Boolean results, integer-power typing,
 `sum`/`cumsum`/`cumprod` widening and LinearAlgebra's product element type.
+Boolean scalar scaling allows both ordinary arrays and `BitArray`s, while
+keeping exact element, shape and array-family facts.
 Floating functions (and `mean`/`std`/`var`) return `Float64` for machine
 integers and `Bool` and keep `Float16/32/64`; `abs`, `minimum` and `maximum`
 keep the element type, and a `Bool` `minimum`/`maximum` over `dims` of a
