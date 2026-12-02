@@ -12,7 +12,7 @@ output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
 alloc_output(f, x, args...)       # -> similar(x, eltype, size)
 ```
 
-## Metadata queries (v0.1.6)
+## Metadata queries (v0.1.7)
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -202,6 +202,13 @@ integer widening), and `getindex` (scalar and array indices, except Boolean
 masks). Cartesian `A[i, group]` / `A[:, cols]` with 2+ indices follow Base's
 result shape. The `Statistics` (`quantile`/`mean`/…) and `LinearAlgebra`
 (`*`/`dot`/`norm`/`diag`) extensions provide additional rules.
+
+Quantile element types account for both the data and probability types:
+`quantile(Float32[0, 1], 0.25)` returns `Float64`, while a `Float32`
+probability keeps `Float32`. Integer probabilities can give integer results.
+For types outside Base machine reals, the allocation query uses Julia inference
+and may return a wider element type. It never evaluates quantiles or scans the
+data or probabilities.
 
 A Boolean mask has a value-dependent output length. The current allocation
 query refuses it instead of scanning the mask during signature analysis.
