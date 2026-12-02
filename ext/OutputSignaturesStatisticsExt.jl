@@ -1,7 +1,7 @@
 module OutputSignaturesStatisticsExt
 
 import OutputSignatures: output_size, output_eltype
-using OutputSignatures: ValueInfo, _floating, _machine
+using OutputSignatures: ValueInfo, _floating, _MachineReal
 import OutputSignatures: _infer_call, _reduction_call, _reduction_type
 import Statistics
 
@@ -13,8 +13,9 @@ output_size(::typeof(Statistics.quantile), _insize::Tuple, p::AbstractVector) = 
 # Int index. For primitive reals its arithmetic promotes T, P and Int; neither
 # integer data nor integer probabilities inherently make a floating result.
 # Other types use the allocation API's opt-in inference, never a pilot call.
-_quantile_eltype(T::Type, P::Type) =
-    _machine(T) && _machine(P) ? promote_type(T, P, Int) : nothing
+_quantile_eltype(::Type, ::Type) = nothing
+_quantile_eltype(::Type{T}, ::Type{P}) where {T<:_MachineReal,P<:_MachineReal} =
+    isconcretetype(T) && isconcretetype(P) ? promote_type(T, P, Int) : nothing
 function output_eltype(::typeof(Statistics.quantile), T::Type, p::AbstractVector)
     E = _quantile_eltype(T, eltype(p))
     E === nothing ? eltype(Base.promote_op(Statistics.quantile, Vector{T}, typeof(p))) : E

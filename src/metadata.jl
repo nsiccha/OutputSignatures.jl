@@ -219,7 +219,8 @@ _matrix(v::ValueInfo) = v.family === :standard_array && value_rank(v) == 2
 _element_info(T::Type) = T <: Number ? scalar_info(T) : ValueInfo(type_bound=T)
 _array_result(T::Type, axs::Tuple; container_type::Type) =
     ValueInfo(container_type, T, axs, UnknownValue(), :standard_array)
-_row_result(kind::Symbol, T::Type, ax; container_type::Type=AbstractMatrix{<:T}) =
+_row_result(kind::Symbol, T::Type, ax;
+            container_type::Type=isconcretetype(T) ? AbstractMatrix{T} : AbstractMatrix{<:T}) =
     ValueInfo(container_type, T, (Base.OneTo(1), ax), UnknownValue(), kind)
 # Base materializes elementwise results as Arrays, packing Bool into BitArrays.
 # Arithmetic on a wrapper such as a flipped matrix may keep the wrapper, so
