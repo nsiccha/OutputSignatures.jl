@@ -1,0 +1,32 @@
+name: Run tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the supported floor explicit even when the LTS alias advances.
+        julia-version: ['1.10', '1', 'pre']
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.julia-version }}
+          arch: x64
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          coverage: 'false'
+          force_latest_compatible_version: 'true'
