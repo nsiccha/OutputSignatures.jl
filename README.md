@@ -12,7 +12,7 @@ output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
 alloc_output(f, x, args...)       # -> similar(x, eltype, size)
 ```
 
-## Metadata queries (v0.1.8)
+## Metadata queries (v0.1.9)
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -113,8 +113,12 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   also leave the result rank unknown;
 - `length`, `adjoint`, `transpose`;
 - `*` for scalar × array, matrix–vector, matrix–matrix, row-vector products
-  (dot, row × matrix, outer products) and chains of these; undotted
-  array `+`/`-` and array `/` scalar;
+  (dot, row × matrix, outer products) and chains of these. For an ordinary
+  matrix `A`, row `r` and vector `x`, Julia groups `A * r * x` as
+  `A * (r * x)`, which scales `A`. Pass all three operands to one
+  `infer_call`. Explicit `(A * r) * x` needs two calls and produces a
+  vector when the dimensions agree;
+- undotted array `+`/`-` and array `/` scalar;
 - `sum`, `minimum`, `maximum`, and with the Statistics extension
   `mean`/`std`/`var`, fully or over known `dims`;
 - `cumsum`/`cumprod`, which keep their operand's axes: a vector with or
@@ -205,15 +209,37 @@ reductions (`sum`/`prod`/`maximum`/…) and transforms
 (`identity`/`copy`/`reverse`/`sort`), scans (`cumsum`/`cumprod`, including
 integer widening), and `getindex` (scalar and array indices, except Boolean
 masks). Cartesian `A[i, group]` / `A[:, cols]` with 2+ indices follow Base's
-result shape. The `Statistics` (`quantile`/`mean`/…) and `LinearAlgebra`
+result shape for ordinary matrices. The `Statistics` (`quantile`/`mean`/…) and `LinearAlgebra`
 (`*`/`dot`/`norm`/`diag`) extensions provide additional rules.
 
 Quantile element types account for both the data and probability types:
 `quantile(Float32[0, 1], 0.25)` returns `Float64`, while a `Float32`
 probability keeps `Float32`. Integer probabilities can give integer results.
-For types outside Base machine reals, the allocation query uses Julia inference
-and may return a wider element type. It never evaluates quantiles or scans the
-data or probabilities.
+For types outside Base machine reals, use `output_signature(quantile, v, p)`
+or `alloc_output(quantile, v, p)`. Inference uses the actual types of both
+arguments, so a view and a vector can select different methods. The inferred
+element type may be a wider bound. An element type alone cannot identify
+the data container, so `output_eltype(quantile, T, p)` raises `ArgumentError`
+when inference is needed. No query evaluates quantiles or scans either input.
+
+An adjoint or transpose of a vector has the same size as a one-row matrix.
+The size-only rules describe the ordinary matrix. Pass the row itself to
+`output_signature` or `alloc_output` to preserve its dispatch.
+
+```julia
+using LinearAlgebra, OutputSignatures
+r, x, Icols = adjoint([2., 3., 4.]), [1., 2., 3.], [3 1]
+output_signature(*, r, x).size                    # ()
+output_signature(*, Matrix(r), x).size            # (1,)
+output_signature(getindex, r, :, Icols).size      # (2, 1)
+output_signature(getindex, Matrix(r), :, Icols).size  # (1, 1, 2)
+```
+
+For standard machine-real vectors, `r * x` is scalar and its buffer is
+zero-dimensional. For `r[:, j]`, a signed integer vector gives
+`(1, length(j))` and an `Int` matrix gives `reverse(size(j))`. Other signed
+index arrays lack a portable shape across supported Julia versions.
+The allocation query raises `ArgumentError` for those cases.
 
 A Boolean mask has a value-dependent output length. The current allocation
 query refuses it instead of scanning the mask during signature analysis.
@@ -237,8 +263,8 @@ broadcast_signature(f, args...)  # -> (; size, eltype)
 alloc_broadcast(f, args...)      # similar(Base.broadcasted(f, args...), …)
 ```
 
-The allocation functions remain source compatible. They keep their explicit
-unsupported-call errors and opt-in inference behavior; `infer_call` never
+The allocation functions keep their explicit unsupported-call errors
+and opt-in inference behavior. `infer_call` never
 delegates to them. This bridge belongs to OutputSignatures and remains for its
 existing allocation consumers until those consumers migrate. It does not
 restrict the metadata representation or make unknown facts allocatable.

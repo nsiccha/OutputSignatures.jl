@@ -474,11 +474,13 @@ function _product(a::ValueInfo, b::ValueInfo)
     ra, rb = value_axes(a), value_axes(b)
     if _row(a)
         if _vector(b)
+            dot = _contracted(ra[2], rb[1], () -> scalar_info(P))
+            dot.status === :incompatible && return dot
             # The dot product's type for two Bool vectors differs across Julia
             # versions and lengths (an empty one is Bool on Julia 1.10).
             A === Bool && B === Bool && return _unknown("Bool row-vector dot product type is version dependent",
                                                         ValueInfo(type_bound=Integer, element_type=Integer, axes=()))
-            return _contracted(ra[2], rb[1], () -> scalar_info(P))
+            return dot
         end
         _matrix(b) && return _contracted(ra[2], rb[1], () -> _row_result(a.family, P, rb[2]))
     elseif _vector(a)
@@ -499,14 +501,45 @@ end
 _contracted(x, y, result) = _equal_axis(Any[x, y]) === _CONFLICT ?
     _incompatible("product inner dimensions differ") : _supported(result())
 
-# Julia's three- and four-operand methods pick a multiplication order from the
-# runtime sizes. Shapes do not depend on the order; element types do only when
-# Bool operands mix additions into some orders but not others.
+# A row times a vector gives a scalar. In a chain, contracting it before
+# the row meets a matrix changes both the shape and the axes that must agree.
 function _array_call(::typeof(*), args::Vector{ValueInfo})
     length(args) >= 2 || return _unknown("a product needs at least two operands")
     # A later custom operand can select its own multi-argument method, so a
     # prefix's shape conflict says nothing about the complete call in that case.
     _machine_operands(args) || return _unknown("products require standard machine-real operands")
+    result = _product_chain(args)
+    length(args) > 2 && result.status === :supported && any(v -> element_type(v) === Bool, args) &&
+        return _unknown("the element type of a chained product with Bool operands depends on its order",
+                        ValueInfo(type_bound=Any, element_type=Number, axes=value_axes(result.value)))
+    result
+end
+
+# Return the start of a suffix that LinearAlgebra contracts first where
+# association affects the shape. A leading row has its own three-argument
+# method. Longer calls use Base's left fold.
+function _product_suffix(args::Vector{ValueInfo})
+    n = length(args)
+    if n == 4 && _vector(args[4])
+        a, b, c, _ = args
+        # A * B * (C * x) can expose a row in B or contract one in C.
+        _matrix(a) && _row(b) && (_matrix(c) || _row(c)) && return 3
+        (_matrix(a) || _row(a) || _is_scalar(a)) && _matrix(b) && _row(c) && return 3
+    end
+    # A * (r * x) and A * (r * x * s).
+    (n == 3 || (n == 4 && _is_scalar(args[4]))) &&
+        _matrix(args[1]) && _row(args[2]) && _vector(args[3]) && return 2
+    nothing
+end
+
+function _product_chain(args::Vector{ValueInfo})
+    i = _product_suffix(args)
+    if i !== nothing
+        tail = _product_chain(args[i:end])
+        tail.status === :incompatible && return tail
+        tail.status === :supported || return _unknown("an intermediate product has unknown metadata")
+        return _product_chain(ValueInfo[args[1:i-1]; tail.value])
+    end
     result = _product(args[1], args[2])
     for b in args[3:end]
         result.status === :incompatible && return result
@@ -515,9 +548,6 @@ function _array_call(::typeof(*), args::Vector{ValueInfo})
         result.status === :supported || return _unknown("an intermediate product has unknown metadata")
         result = _product(result.value, b)
     end
-    length(args) > 2 && result.status === :supported && any(v -> element_type(v) === Bool, args) &&
-        return _unknown("the element type of a chained product with Bool operands depends on its order",
-                        ValueInfo(type_bound=Any, element_type=Number, axes=value_axes(result.value)))
     result
 end
 

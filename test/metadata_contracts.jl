@@ -24,6 +24,54 @@
         end
     end
 
+    # A * r * x scales A even when the binary A * r would fail.
+    for flip in (adjoint, transpose)
+        k, n = SymbolicAxis(:k), SymbolicAxis(:n)
+        A, x = matrix_info(Float32, 2, k), vector_info(Float64, n)
+        r = infer_call(flip, ValueInfo[x]).value
+        product = infer_call(*, ValueInfo[A, r, x])
+        @test product.status === :supported
+        @test value_axes(product.value) == value_axes(A)
+        @test element_type(product.value) === Float64
+
+        for width in (0, 1, 2), len in (0, 1, 3)
+            a, b = ones(Float32, 2, width), ones(2, 2)
+            v, u = ones(len), ones(2)
+            row = flip(v)
+            for xs in ((a, row, v), (a, row, v, 0.5), (0.5, a, row, v),
+                       (b, a, row, v), (a, row, ones(len, 2), u))
+                result = infer_call(*, ValueInfo[value_info(z) for z in xs])
+                actual = *(xs...)
+                @test result.status === :supported
+                @test value_axes(result.value) == axes(actual) == axes(a)
+                check_facts(result, actual)
+                shifted = infer_call(broadcast, ValueInfo[known_info(+), result.value, value_info(u)])
+                @test value_axes(shifted.value) == axes(actual .+ u)
+            end
+            prefix = infer_call(*, ValueInfo[value_info(a), value_info(row)])
+            if width == 1
+                grouped = infer_call(*, ValueInfo[prefix.value, value_info(v)])
+                @test value_axes(grouped.value) == axes((a * row) * v) == axes(u)
+                for xs in ((a, row, row, v), (a, row, v, 0.5, 0.5))
+                    check_facts(infer_call(*, ValueInfo[value_info(z) for z in xs]), *(xs...))
+                end
+            else
+                @test prefix.status === :incompatible
+            end
+            boolrow, bits = flip(fill(true, len)), fill(true, len)
+            xs = (a, boolrow, bits)
+            result = infer_call(*, ValueInfo[value_info(z) for z in xs])
+            @test result.status === :unknown
+            check_facts(result, *(xs...))
+        end
+        for T in (Bool, Float64)
+            row = flip(ones(T, 2))
+            xs = (ones(2, 1), row, ones(T, 3))
+            @test_throws DimensionMismatch (*(xs...))
+            @test infer_call(*, ValueInfo[value_info(z) for z in xs]).status === :incompatible
+        end
+    end
+
     # All operands must satisfy the Base-method boundary before using a
     # prefix's facts: this valid custom ternary method ignores the prefix.
     struct ChainOperand <: Number end
@@ -46,6 +94,49 @@
     end
     @test infer_call(*, ValueInfo[value_info(a), value_info(b), scalar_info(Float64)]).status === :incompatible
     @test_throws DimensionMismatch (a * b * 2.0)
+end
+
+@testitem "Row allocation distinguishes a wrapped vector from a matrix" begin
+    using LinearAlgebra
+
+    function check_buffer(f, a, args...)
+        y = f(a, args...)
+        sig = output_signature(f, a, args...)
+        dest = alloc_output(f, a, args...)
+        @test size(dest) == sig.size == size(y)
+        @test eltype(y) <: sig.eltype === eltype(dest)
+        if y isa Number
+            dest[] = y
+            @test dest[] === y
+        else
+            @test copyto!(dest, y) == y
+        end
+    end
+
+    for flip in (adjoint, transpose), data in ([2., 3., 4.], Float64[])
+        v = collect(1.0:length(data))
+        row = flip(data)
+        matrix = Matrix(row)
+        idx = isempty(data) ? Int[] : [3, 1]
+        cols = reshape(idx, 1, :)
+        @test output_size(*, size(row), v) == size(matrix * v) == (1,)
+        @test output_size(getindex, size(row), :, cols) == size(matrix[:, cols])
+        for a in (row, flip(view(data, :)), matrix)
+            check_buffer(*, a, v)
+            for j in (idx, Int16.(idx), cols, UInt16.(cols))
+                check_buffer(getindex, a, :, j)
+            end
+            @test_throws ArgumentError alloc_output(getindex, a, :, trues(length(data)))
+        end
+        for j in (Int16.(cols), reshape(idx, 1, 1, :))
+            @test_throws ArgumentError output_signature(getindex, row, :, j)
+            @test_throws ArgumentError alloc_output(getindex, row, :, j)
+            check_buffer(getindex, matrix, :, j)
+        end
+        bits = fill(true, length(data))
+        check_buffer(*, flip(bits), bits)
+        @test_throws ArgumentError alloc_output(*, row, ones(length(data) + 1))
+    end
 end
 
 @testitem "Row indexing preserves partial element bounds" begin

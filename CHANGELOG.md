@@ -13,6 +13,21 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.9
+
+- `infer_call` follows Julia's grouping of `A * r * x` and related
+  four-operand products. A row contracted with a vector scales the
+  matrix, preserving both of its axes.
+- **Breaking:** pass rows directly to `output_signature` or `alloc_output`.
+  A row times a vector now gets a scalar buffer. Gathering columns with
+  an `Int` matrix reverses the index dimensions. Unproved row products
+  and signed gathers without a portable shape raise `ArgumentError`.
+  The size-only rules still describe ordinary matrices.
+- **Breaking:** quantile inference uses the supplied data container so
+  a view retains its method's precision. When inference is needed, replace
+  `output_eltype(quantile, T, p)` with `output_signature(quantile, v, p).eltype`.
+  The type-only query now raises `ArgumentError` in those cases.
+
 ## 0.1.8
 
 - Boolean scalar scaling keeps exact element and shape facts while allowing
