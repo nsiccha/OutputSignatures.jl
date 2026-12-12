@@ -1,6 +1,6 @@
 module OutputSignaturesStatisticsExt
 
-import OutputSignatures: output_size, output_eltype
+import OutputSignatures: output_size, output_eltype, output_signature
 using OutputSignatures: ValueInfo, _floating, _MachineReal
 import OutputSignatures: _infer_call, _reduction_call, _reduction_type
 import Statistics
@@ -16,17 +16,30 @@ output_size(::typeof(Statistics.quantile), _insize::Tuple, p::AbstractVector) = 
 _quantile_eltype(::Type, ::Type) = nothing
 _quantile_eltype(::Type{T}, ::Type{P}) where {T<:_MachineReal,P<:_MachineReal} =
     isconcretetype(T) && isconcretetype(P) ? promote_type(T, P, Int) : nothing
-function output_eltype(::typeof(Statistics.quantile), T::Type, p::AbstractVector)
-    E = _quantile_eltype(T, eltype(p))
-    E === nothing ? eltype(Base.promote_op(Statistics.quantile, Vector{T}, typeof(p))) : E
+
+# A scalar probability requests a single quantile.
+output_size(::typeof(Statistics.quantile), _insize::Tuple, ::Number) = ()
+const _Probability = Union{Number,AbstractVector}
+_probability_type(p::Number) = typeof(p)
+_probability_type(p::AbstractVector) = eltype(p)
+function output_eltype(::typeof(Statistics.quantile), T::Type, p::_Probability)
+    E = _quantile_eltype(T, _probability_type(p))
+    E === nothing && throw(ArgumentError("quantile inference needs the input container, use output_signature"))
+    E
 end
 
-# quantile(v, p::Number) → a single scalar. A scalar `p` needs its own rule;
-# the `AbstractVector` method above does not apply.
-output_size(::typeof(Statistics.quantile), _insize::Tuple, ::Number) = ()
-function output_eltype(::typeof(Statistics.quantile), T::Type, p::Number)
-    E = _quantile_eltype(T, typeof(p))
-    E === nothing ? Base.promote_op(Statistics.quantile, Vector{T}, typeof(p)) : E
+function output_signature(f::typeof(Statistics.quantile), x, p::_Probability)
+    E = _quantile_eltype(eltype(x), _probability_type(p))
+    if E === nothing
+        R = Base.promote_op(f, typeof(x), typeof(p))
+        # A wide bound (including Any for heterogeneous input) is fine.
+        # Reject methods whose return type contradicts the declared shape.
+        expected = p isa Number ? Number : AbstractVector
+        typeintersect(R, expected) === Union{} &&
+            throw(ArgumentError("no compatible return inferred for these quantile arguments"))
+        E = p isa Number ? R : eltype(R)
+    end
+    (; size=output_size(f, size(x), p), eltype=E)
 end
 
 # mean/std/var/median: full reduction to a scalar, always floating-point.

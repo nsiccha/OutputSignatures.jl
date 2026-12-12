@@ -1,6 +1,7 @@
 module OutputSignaturesLinearAlgebraExt
 
-import OutputSignatures: output_size, output_eltype
+import OutputSignatures: output_size, output_eltype, output_signature
+using OutputSignatures: value_info, infer_call, ValueInfo, value_rank, element_type
 import OutputSignatures: _standard_storage, _array_family
 import LinearAlgebra
 using LinearAlgebra: Adjoint, Transpose
@@ -12,6 +13,24 @@ _product_eltype(TA::Type, TB::Type) = promote_type(TA, TB)
 output_eltype(::typeof(*), TA::Type, B::AbstractMatrix) = _product_eltype(TA, eltype(B))
 output_size(::typeof(*), sizeA::Tuple{Int,Int}, ::AbstractVector) = (sizeA[1],)
 output_eltype(::typeof(*), TA::Type, v::AbstractVector) = _product_eltype(TA, eltype(v))
+
+# Size alone cannot distinguish a row from a one-row matrix.
+const _Row = Union{Adjoint{<:Any,<:AbstractVector},Transpose{<:Any,<:AbstractVector}}
+function output_signature(::typeof(*), r::_Row, v::AbstractVector)
+    dot = infer_call(*, ValueInfo[value_info(r), value_info(v)])
+    value_rank(dot.value) == 0 || throw(ArgumentError(dot.reason))
+    (; size=(), eltype=element_type(dot.value))
+end
+
+# LinearAlgebra gathers from the parent and flips the result. Signed
+# non-Int arrays use this rule only on some versions. For a vector index
+# both paths have the same size, regardless of the wrapper.
+output_signature(::typeof(getindex), r::_Row, ::Colon, j::AbstractVector{<:Signed}) =
+    (; size=(1, length(j)), eltype=eltype(r))
+output_signature(::typeof(getindex), r::_Row, ::Colon, j::AbstractMatrix{Int}) =
+    (; size=reverse(size(j)), eltype=eltype(r))
+output_signature(::typeof(getindex), ::_Row, ::Colon, ::AbstractArray{<:Signed}) =
+    throw(ArgumentError("no portable shape for a row gathered by this signed index array"))
 
 # dot(u, v): scalar, promoted across both vectors' eltypes.
 output_size(::typeof(LinearAlgebra.dot), ::Tuple, ::AbstractVector) = ()
