@@ -96,22 +96,8 @@
     @test_throws DimensionMismatch (a * b * 2.0)
 end
 
-@testitem "Row allocation distinguishes a wrapped vector from a matrix" begin
+@testitem "Row allocation distinguishes a wrapped vector from a matrix" setup=[BufferChecks] begin
     using LinearAlgebra
-
-    function check_buffer(f, a, args...)
-        y = f(a, args...)
-        sig = output_signature(f, a, args...)
-        dest = alloc_output(f, a, args...)
-        @test size(dest) == sig.size == size(y)
-        @test eltype(y) <: sig.eltype === eltype(dest)
-        if y isa Number
-            dest[] = y
-            @test dest[] === y
-        else
-            @test copyto!(dest, y) == y
-        end
-    end
 
     for flip in (adjoint, transpose), data in ([2., 3., 4.], Float64[])
         v = collect(1.0:length(data))

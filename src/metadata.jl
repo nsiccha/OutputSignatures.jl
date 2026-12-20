@@ -352,8 +352,8 @@ _binary_type(::typeof(/), A::Type, B::Type) =
     A <: Integer && B <: Integer ? Float64 : promote_type(A, B)
 _binary_type(::typeof(^), A::Type, B::Type) =
     B <: Integer ? A : promote_type(A, B)
-# LinearAlgebra's product element type, promote_op(matprod, A, B): x*y + x*y.
-_matprod_type(A::Type, B::Type) = (P = _binary_type(*, A, B); _binary_type(+, P, P))
+# For machine reals, x*y + x*y promotes like x + y, including Bool widening.
+_matprod_type(A::Type, B::Type) = _binary_type(+, A, B)
 
 function _scalar_type(f::_Arithmetic, ts::Vector{Type})
     all(_machine, ts) || return nothing
@@ -446,9 +446,8 @@ function _unary_array(::typeof(+), a::ValueInfo, T::Type)
     _supported(ValueInfo(B, E, value_axes(a), UnknownValue(), a.family))
 end
 
-# Scalar scaling (`s * A`, `A * s`, `A / s`) is elementwise and keeps A's kind.
+# Both callers establish the machine-real boundary before any promotion.
 function _scaled(f, a::ValueInfo, s::ValueInfo)
-    _machine_operands(ValueInfo[a, s]) || return _unknown("scaling requires machine-real operands")
     T = _binary_type(f, element_type(a), element_type(s))
     # Bool scaling can materialize either Array or BitArray across supported
     # Julia versions. Its element type, axes and array family remain exact.
@@ -459,13 +458,13 @@ end
 function _array_call(f::typeof(/), args::Vector{ValueInfo})
     length(args) == 2 && _array(args[1]) && _is_scalar(args[2]) ||
         return _unknown("undotted / covers an array divided by a scalar")
-    a, s = args
-    _scaled(f, a, s)
+    _machine_operands(args) || return _unknown("scaling requires machine-real operands")
+    _scaled(f, args[1], args[2])
 end
 
-# Each binary product follows LinearAlgebra's method for its operand kinds.
+# The whole chain is checked at entry. Supported intermediates stay in
+# the same machine-real family, so no pair needs a new operand vector.
 function _product(a::ValueInfo, b::ValueInfo)
-    _machine_operands(ValueInfo[a, b]) || return _unknown("products require standard machine-real operands")
     A, B = element_type(a), element_type(b)
     _is_scalar(a) && _is_scalar(b) && return _supported(scalar_info(_binary_type(*, A, B)))
     _is_scalar(a) && return _scaled(*, b, a)
@@ -486,8 +485,10 @@ function _product(a::ValueInfo, b::ValueInfo)
     elseif _vector(a)
         # An outer product with a row vector is elementwise; with a one-row
         # matrix it is a matrix product.
-        _row(b) && return _supported(_array_result(_binary_type(*, A, B), (ra[1], rb[2]);
-                                                   container_type=_materialized(_binary_type(*, A, B), 2)))
+        if _row(b)
+            T = _binary_type(*, A, B)
+            return _supported(_array_result(T, (ra[1], rb[2]); container_type=_materialized(T, 2)))
+        end
         _matrix(b) && return _contracted(Base.OneTo(1), rb[1],
             () -> _array_result(P, (ra[1], rb[2]); container_type=Matrix{P}))
     elseif _matrix(a)
@@ -498,7 +499,7 @@ function _product(a::ValueInfo, b::ValueInfo)
     end
     _unknown("no product rule for these operand ranks")
 end
-_contracted(x, y, result) = _equal_axis(Any[x, y]) === _CONFLICT ?
+_contracted(x, y, result) = _equal_axis((x, y)) === _CONFLICT ?
     _incompatible("product inner dimensions differ") : _supported(result())
 
 # A row times a vector gives a scalar. In a chain, contracting it before
@@ -541,12 +542,12 @@ function _product_chain(args::Vector{ValueInfo})
         return _product_chain(ValueInfo[args[1:i-1]; tail.value])
     end
     result = _product(args[1], args[2])
-    for b in args[3:end]
+    for j in 3:length(args)
         result.status === :incompatible && return result
         # Partial facts describe this intermediate only. In particular a Bool
         # dot product is scalar, but multiplying it by an array is not.
         result.status === :supported || return _unknown("an intermediate product has unknown metadata")
-        result = _product(result.value, b)
+        result = _product(result.value, args[j])
     end
     result
 end

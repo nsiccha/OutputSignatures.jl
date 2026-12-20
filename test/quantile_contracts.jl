@@ -1,4 +1,13 @@
-@testitem "Quantile allocation accounts for probability types" begin
+@testsnippet QuantileProbe begin
+    struct ProbeVector{T} <: AbstractVector{T}
+        data::Vector{T}
+    end
+    const reads = Ref(0)
+    Base.size(v::ProbeVector) = size(v.data)
+    Base.getindex(v::ProbeVector, i::Int) = (reads[] += 1; v.data[i])
+end
+
+@testitem "Quantile allocation accounts for probability types" setup=[QuantileProbe] begin
     using Statistics
 
     for T in (Bool, Int8, UInt8, Int, Float16, Float32, Float64),
@@ -30,18 +39,14 @@
 
     # Signature queries must not scan probabilities, even when supplied as an
     # actual argument. This array's element access makes that observable.
-    struct UnreadProbabilities <: AbstractVector{Float64} end
-    const reads = Ref(0)
-    Base.size(::UnreadProbabilities) = (2,)
-    Base.getindex(::UnreadProbabilities, ::Int) = (reads[] += 1; 0.25)
-    p = UnreadProbabilities()
+    p = ProbeVector([0.25, 0.75])
     @test output_signature(quantile, Float32[0, 1], p) == (; size=(2,), eltype=Float64)
     @test reads[] == 0
     @test p[1] == 0.25
     @test reads[] == 1
 end
 
-@testitem "Quantile inference uses the supplied data container" begin
+@testitem "Quantile inference uses the supplied containers" setup=[BufferChecks, QuantileProbe] begin
     using Statistics
 
     struct Probability <: Real
@@ -59,11 +64,7 @@ end
     Statistics.quantile(v::AbstractVector{Float64}, qs::Vector{Probability}) =
         map(q -> quantile(v, q), qs)
 
-    struct UnreadData <: AbstractVector{Float64} end
-    const reads = Ref(0)
-    Base.size(::UnreadData) = (2,)
-    Base.getindex(::UnreadData, ::Int) = (reads[] += 1; 0.25)
-    @test output_signature(quantile, UnreadData(), Probability(0.1)).size == ()
+    @test output_signature(quantile, ProbeVector([0.0, 1.0]), Probability(0.1)).size == ()
     @test calls[] == 0
     @test reads[] == 0
 
@@ -78,21 +79,29 @@ end
         @test_throws ArgumentError output_eltype(quantile, Float64, p)
         @test calls[] == before
         for v in (x, view(x, :))
-            before = calls[]
-            sig = output_signature(quantile, v, p)
-            dest = alloc_output(quantile, v, p)
-            @test calls[] == before
-            y = quantile(v, p)
-            @test calls[] > before
+            y = check_buffer(quantile, v, p; calls)
             @test eltype(y) === (v === x ? Float32 : Float64)
-            @test size(dest) == sig.size == size(y)
-            @test eltype(y) <: sig.eltype === eltype(dest)
-            if y isa Number
-                dest[] = y
-                @test dest[] === y
-            else
-                @test copyto!(dest, y) == y
-            end
         end
+    end
+
+    # A custom container can also select a wider method with ordinary
+    # Float32 data and probabilities. Division by three exposes narrowing.
+    function Statistics.quantile(v::ProbeVector{Float32}, p::Union{Float32,Vector{Float32}})
+        calls[] += 1
+        quantile(Float64.(v), p) ./ 3
+    end
+    function Statistics.quantile(v::Vector{Float32}, p::ProbeVector{Float32})
+        calls[] += 1
+        quantile(v, Float64.(p)) ./ 3
+    end
+    data, probs = Float32[0, 1], Float32[0.125, 0.875]
+    for (v, p) in ((ProbeVector(data), first(probs)), (ProbeVector(data), probs),
+                   (data, ProbeVector(probs)))
+        before = reads[]
+        @test output_signature(quantile, v, p).eltype === Float64
+        @test reads[] == before
+        y = check_buffer(quantile, v, p; calls)
+        @test reads[] > before
+        @test y != Float32.(y)
     end
 end

@@ -1,7 +1,7 @@
 module OutputSignaturesStatisticsExt
 
 import OutputSignatures: output_size, output_eltype, output_signature
-using OutputSignatures: ValueInfo, _floating, _MachineReal
+using OutputSignatures: ValueInfo, _floating, _MachineReal, _standard_storage
 import OutputSignatures: _infer_call, _reduction_call, _reduction_type
 import Statistics
 
@@ -29,7 +29,10 @@ function output_eltype(::typeof(Statistics.quantile), T::Type, p::_Probability)
 end
 
 function output_signature(f::typeof(Statistics.quantile), x, p::_Probability)
-    E = _quantile_eltype(eltype(x), _probability_type(p))
+    # Either container can specialize quantile even for primitive elements.
+    E = if _standard_storage(x) && (p isa Number || _standard_storage(p))
+        _quantile_eltype(eltype(x), _probability_type(p))
+    end
     if E === nothing
         R = Base.promote_op(f, typeof(x), typeof(p))
         # A wide bound (including Any for heterogeneous input) is fine.
