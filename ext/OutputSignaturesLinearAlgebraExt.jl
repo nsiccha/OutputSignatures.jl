@@ -1,18 +1,15 @@
 module OutputSignaturesLinearAlgebraExt
 
 import OutputSignatures: output_size, output_eltype, output_signature
-using OutputSignatures: value_info, infer_call, ValueInfo, value_rank, element_type
+using OutputSignatures: value_info, infer_call, ValueInfo, value_rank, element_type, _matprod_type
 import OutputSignatures: _standard_storage, _array_family
 import LinearAlgebra
 using LinearAlgebra: Adjoint, Transpose
 
 # A*B / A*v: the textbook shape rule, (m,k)*(k,n)->(m,n) or (m,k)*(k,)->(m,).
 output_size(::typeof(*), sizeA::Tuple{Int,Int}, B::AbstractMatrix) = (sizeA[1], size(B, 2))
-_product_eltype(::Type{Bool}, ::Type{Bool}) = Int
-_product_eltype(TA::Type, TB::Type) = promote_type(TA, TB)
-output_eltype(::typeof(*), TA::Type, B::AbstractMatrix) = _product_eltype(TA, eltype(B))
 output_size(::typeof(*), sizeA::Tuple{Int,Int}, ::AbstractVector) = (sizeA[1],)
-output_eltype(::typeof(*), TA::Type, v::AbstractVector) = _product_eltype(TA, eltype(v))
+output_eltype(::typeof(*), TA::Type, B::AbstractVecOrMat) = _matprod_type(TA, eltype(B))
 
 # Size alone cannot distinguish a row from a one-row matrix.
 const _Row = Union{Adjoint{<:Any,<:AbstractVector},Transpose{<:Any,<:AbstractVector}}
@@ -34,7 +31,7 @@ output_signature(::typeof(getindex), ::_Row, ::Colon, ::AbstractArray{<:Signed})
 
 # dot(u, v): scalar, promoted across both vectors' eltypes.
 output_size(::typeof(LinearAlgebra.dot), ::Tuple, ::AbstractVector) = ()
-output_eltype(::typeof(LinearAlgebra.dot), Tu::Type, v::AbstractVector) = _product_eltype(Tu, eltype(v))
+output_eltype(::typeof(LinearAlgebra.dot), Tu::Type, v::AbstractVector) = _matprod_type(Tu, eltype(v))
 
 # norm(v): scalar, always real (norm of a complex vector is a real number).
 output_size(::typeof(LinearAlgebra.norm), ::Tuple) = ()

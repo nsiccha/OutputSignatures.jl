@@ -13,6 +13,14 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.10
+
+- `output_signature` and `alloc_output` now account for custom data and
+  probability containers that specialize `quantile` even when their elements
+  are machine reals. This prevents narrowing a method's result in the buffer.
+- Product and scaling metadata queries check the operands once. The
+  left-to-right product loop no longer copies the remaining factors.
+
 ## 0.1.9
 
 - `infer_call` follows Julia's grouping of `A * r * x` and related

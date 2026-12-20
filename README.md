@@ -215,12 +215,14 @@ result shape for ordinary matrices. The `Statistics` (`quantile`/`mean`/…) and
 Quantile element types account for both the data and probability types:
 `quantile(Float32[0, 1], 0.25)` returns `Float64`, while a `Float32`
 probability keeps `Float32`. Integer probabilities can give integer results.
-For types outside Base machine reals, use `output_signature(quantile, v, p)`
-or `alloc_output(quantile, v, p)`. Inference uses the actual types of both
-arguments, so a view and a vector can select different methods. The inferred
-element type may be a wider bound. An element type alone cannot identify
-the data container, so `output_eltype(quantile, T, p)` raises `ArgumentError`
-when inference is needed. No query evaluates quantiles or scans either input.
+Use `output_signature(quantile, v, p)` or `alloc_output(quantile, v, p)` for
+custom containers or types outside Base machine reals. Inference uses the
+actual types of both arguments. Even with `Float32` elements, a custom data
+or probability vector can select a method that returns `Float64`. The inferred
+element type may be a wider bound. The type-only query
+`output_eltype(quantile, T, p)` describes the standard Statistics method
+for machine reals and raises `ArgumentError` for other element types.
+No query evaluates quantiles or scans either input.
 
 An adjoint or transpose of a vector has the same size as a one-row matrix.
 The size-only rules describe the ordinary matrix. Pass the row itself to
