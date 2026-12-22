@@ -186,10 +186,9 @@ _incompatible(reason::String) = CallInfo(ValueInfo(), :incompatible, reason)
     infer_call(f, args::Vector{ValueInfo}; kwargs=Pair{Symbol,ValueInfo}[]) -> CallInfo
 
 Analyze a Julia call using only metadata. Every operand, including broadcast's
-callable and keyword values, has the same representation. No numerical helper,
-compiler inference, or legacy allocation signature is invoked. The covered
-operations are listed in the README; unsupported cases return explicit unknown
-facts.
+callable and keyword values, has the same representation. No numerical helper
+or compiler inference is invoked. The covered operations are listed in the
+README; unsupported cases return explicit unknown facts.
 
 The original runtime operation must retain its bounds and shape checks. In
 particular, broadcast facts may be exact *conditional on compatible axes*.

@@ -96,35 +96,6 @@
     @test_throws DimensionMismatch (a * b * 2.0)
 end
 
-@testitem "Row allocation distinguishes a wrapped vector from a matrix" setup=[BufferChecks] begin
-    using LinearAlgebra
-
-    for flip in (adjoint, transpose), data in ([2., 3., 4.], Float64[])
-        v = collect(1.0:length(data))
-        row = flip(data)
-        matrix = Matrix(row)
-        idx = isempty(data) ? Int[] : [3, 1]
-        cols = reshape(idx, 1, :)
-        @test output_size(*, size(row), v) == size(matrix * v) == (1,)
-        @test output_size(getindex, size(row), :, cols) == size(matrix[:, cols])
-        for a in (row, flip(view(data, :)), matrix)
-            check_buffer(*, a, v)
-            for j in (idx, Int16.(idx), cols, UInt16.(cols))
-                check_buffer(getindex, a, :, j)
-            end
-            @test_throws ArgumentError alloc_output(getindex, a, :, trues(length(data)))
-        end
-        for j in (Int16.(cols), reshape(idx, 1, 1, :))
-            @test_throws ArgumentError output_signature(getindex, row, :, j)
-            @test_throws ArgumentError alloc_output(getindex, row, :, j)
-            check_buffer(getindex, matrix, :, j)
-        end
-        bits = fill(true, length(data))
-        check_buffer(*, flip(bits), bits)
-        @test_throws ArgumentError alloc_output(*, row, ones(length(data) + 1))
-    end
-end
-
 @testitem "Row indexing preserves partial element bounds" begin
     using LinearAlgebra
 

@@ -13,6 +13,18 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.2.0
+
+**Breaking:** the allocation functions are removed: `output_size`,
+`output_eltype`, `output_signature`, `alloc_output`, `broadcast_size`,
+`broadcast_eltype`, `broadcast_signature`, `alloc_broadcast` and the unexported
+`inferred_eltype`. `infer_call` covers the same functions for standard arrays
+of machine reals.
+
+Two abilities have no replacement here. Nothing returns a buffer: allocate
+with `similar` from a `:supported` result. Other element types, such as
+rationals or units, are `:unknown` instead of using Julia's inference.
+
 ## 0.1.12
 
 `infer_call` covers sixteen more functions, for standard arrays of machine
