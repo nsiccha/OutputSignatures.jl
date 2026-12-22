@@ -21,7 +21,7 @@ output_size(f, insize::Tuple, args...) =
     output_eltype(f, ineltype::Type, args...) -> Type
 
 Element type of `f`'s output. Unlike size, eltype is often inferable; declare it
-for robustness, or delegate to [`inferred_eltype`](@ref) / `Base.promote_op`.
+for robustness, or delegate to [`inferred_eltype`](@ref).
 An operation without a rule raises an `ArgumentError`.
 """
 output_eltype(f, ineltype::Type, args...) =
@@ -49,52 +49,41 @@ function alloc_output(f, x, args...)
 end
 
 """
-    inferred_eltype(f, ineltype::Type) -> Type
+    inferred_eltype(f, ineltypes::Type...) -> Type
 
-Opt-in `promote_op`-based eltype for the *elementwise* case. Not the default:
+The type `f` returns for arguments of these types, by Julia's own inference
+(`promote_op`) and without a call. The declared rules use it where the result
+type is not simply the input's. It is not a default for undeclared functions:
 inference can fall back to `Any`, which would silently over-widen an allocation.
+Raises an `ArgumentError` if inference finds no returning method.
 """
-inferred_eltype(f, ineltype::Type) = Base.promote_op(f, ineltype)
-
-# These single-argument operations preserve both facts. They are declarations,
-# not a general default for arbitrary functions.
-for f in (:identity, :copy, :reverse, :sort)
-    @eval begin
-        output_size(::typeof($f), insize::Tuple) = insize
-        output_eltype(::typeof($f), T::Type) = T
-    end
+@inline function inferred_eltype(f, ineltypes::Type...)
+    T = Base.promote_op(f, ineltypes...)
+    T === Union{} &&
+        throw(ArgumentError("$(typeof(f)) has no result for argument types $ineltypes"))
+    T
 end
+# For reductions whose result is floating for every machine real. Others are
+# inferred: rationals keep an exact mean, median and variance.
+_floating_eltype(f, T::Type) = _machine(T) ? _floating(T) : inferred_eltype(f, Vector{T})
 
-for (f, op) in ((:cumsum, :(Base.add_sum)), (:cumprod, :(Base.mul_prod)))
-    @eval begin
-        output_size(::typeof($f), insize::Tuple) = insize
-        output_eltype(::typeof($f), T::Type) = Base.promote_op($op, T, T)
-    end
-end
+# These declarations are per function, not a general default for arbitrary ones.
+const _Preserving = Union{typeof(identity),typeof(copy),typeof(reverse),typeof(sort)}
+const _Scan = Union{typeof(cumsum),typeof(cumprod)}
+const _Reduction = Union{_Extremum,typeof(sum),typeof(prod),typeof(count),typeof(any),typeof(all)}
 
-# --- Base: reductions to a scalar (size ()) -----------------------------------
+output_size(::Union{_Preserving,_Scan}, insize::Tuple) = insize
+output_size(::_Reduction, ::Tuple) = ()
 
-output_size(::typeof(maximum), ::Tuple) = ()
-output_eltype(::typeof(maximum), T::Type) = T
-output_size(::typeof(minimum), ::Tuple) = ()
-output_eltype(::typeof(minimum), T::Type) = T
-
-output_size(::typeof(count), ::Tuple) = ()
+output_eltype(::Union{_Preserving,_Extremum}, T::Type) = T
 output_eltype(::typeof(count), ::Type) = Int
-
-output_size(::typeof(any), ::Tuple) = ()
-output_eltype(::typeof(any), ::Type) = Bool
-output_size(::typeof(all), ::Tuple) = ()
-output_eltype(::typeof(all), ::Type) = Bool
-
-# sum/prod widen sub-word integers (`Bool`/`Int8`/`Int16`/`Int32`-on-64-bit) to
-# `Int` internally — `Base.add_sum`/`Base.mul_prod` are the exact (non-public)
-# ops Base reduces with, so `promote_op` against them matches `sum`/`prod`'s
-# real return type precisely (user decision: exactness over public-API-only).
-output_size(::typeof(sum), ::Tuple) = ()
-output_eltype(::typeof(sum), T::Type) = Base.promote_op(Base.add_sum, T, T)
-output_size(::typeof(prod), ::Tuple) = ()
-output_eltype(::typeof(prod), T::Type) = Base.promote_op(Base.mul_prod, T, T)
+output_eltype(::Union{typeof(any),typeof(all)}, ::Type) = Bool
+# Sums and products widen sub-word integers (`Bool`/`Int8`/`Int16`/`Int32`-on-64-bit)
+# to `Int`. `Base.add_sum`/`Base.mul_prod` are the exact (non-public) ops Base
+# reduces and scans with, so inferring them matches the real return type
+# precisely (user decision: exactness over public-API-only).
+output_eltype(::Union{typeof(sum),typeof(cumsum)}, T::Type) = inferred_eltype(Base.add_sum, T, T)
+output_eltype(::Union{typeof(prod),typeof(cumprod)}, T::Type) = inferred_eltype(Base.mul_prod, T, T)
 
 # `extrema` is NOT declared: it returns a `Tuple`, which `alloc_output`/`similar`
 # cannot produce — doesn't fit this package's array-container contract.
@@ -102,7 +91,7 @@ output_eltype(::typeof(prod), T::Type) = Base.promote_op(Base.mul_prod, T, T)
 # --- Base: shape transforms with known size -----------------------------------
 
 output_size(::typeof(diff), insize::Tuple{Int}) = (max(insize[1] - 1, 0),)
-output_eltype(::typeof(diff), T::Type) = Base.promote_op(-, T, T)
+output_eltype(::typeof(diff), T::Type) = inferred_eltype(-, T, T)
 output_size(::typeof(vec), insize::Tuple) = (prod(insize),)
 output_eltype(::typeof(vec), T::Type) = T
 output_size(::typeof(permutedims), insize::Tuple{Int,Int}) = reverse(insize)
@@ -114,43 +103,19 @@ output_eltype(::typeof(permutedims), T::Type, perm) = T
 # (`Transpose`/`Adjoint`) with zero allocation in the general case — there is
 # nothing for `alloc_output` to preallocate.
 
-# gather: `A[idx]` with an ARRAY of indices returns an array shaped like `idx`
-# (NOT like `A`) — the `b[group]` gather that is ubiquitous in hierarchical
-# models. Fits the `x`-first contract cleanly: `getindex(A, idx)`, `A` first.
-# Eltype is preserved for array and scalar indexing, and is declared below.
-output_size(::typeof(getindex), _insize::Tuple, idx::AbstractArray) = size(idx)
-output_size(::typeof(getindex), _insize::Tuple, ::AbstractArray{Bool}) =
-    throw(ArgumentError("Boolean-mask gather size depends on mask values"))
-output_eltype(::typeof(getindex), T::Type, ::AbstractArray) = T
-output_size(::typeof(getindex), _insize::Tuple, ::Integer) = ()
-output_eltype(::typeof(getindex), T::Type, ::Integer) = T
-output_size(::typeof(getindex), _insize::Tuple, ::Bool) =
-    throw(ArgumentError("Boolean indexing needs a separate result-shape rule"))
-output_size(::typeof(getindex), _insize::Tuple, ::CartesianIndex) = ()
-output_eltype(::typeof(getindex), T::Type, ::CartesianIndex) = T
-output_size(::typeof(getindex), insize::Tuple, ::Colon) = (prod(insize),)
-output_eltype(::typeof(getindex), T::Type, ::Colon) = T
-
-# multi-dim (Cartesian) gather: `A[i, group]`, `A[:, cols]`, `A[rows, cols]`, … — a
-# `getindex` with 2+ index args, where the result shape is the concatenation of each
-# index's own axes: a scalar index drops its dim, an `AbstractVector` contributes its
-# length, `:` the source dim's extent, a range/`AbstractArray`/`CartesianIndex` its
-# own. The single-`AbstractArray`-index method above is the LINEAR-indexing case
-# (`A[idx]` → `size(idx)`, whatever `ndims(A)`); THIS is the Cartesian case, and the
-# `i1, i2, …` arity (≥2 index args) keeps the two from overlapping — a lone index
-# still hits the linear/scalar methods, not this one. Sized with Base's own
-# `to_indices`/`index_shape` over `CartesianIndices(insize)` (lazy — no allocation),
-# so mixed scalar/vector/colon/range indices size EXACTLY as the real `getindex`
-# would — the same match-Base stance as the reductions above. Eltype is preserved
-# by an explicit rule. This is the
-# `b[i, group]` gather in a grouped-varying model body (BRM's julianic 0-alloc pool).
-function output_size(::typeof(getindex), insize::Tuple, i1, i2, irest...)
-    idxs = (i1, i2, irest...)
+# gather: `A[idx]`, `A[i, group]`, `A[:, cols]`, … The result shape concatenates
+# each index's own axes, whatever `A`'s: a scalar index or `CartesianIndex` drops
+# its dims, an array contributes its shape, `:` the source dim's extent. A lone
+# index is linear. Base's own `to_indices`/`index_shape` over the lazy
+# `CartesianIndices(insize)` give all of these, so every form sizes EXACTLY as the
+# real `getindex` would. Only a Boolean mask's shape depends on its values.
+function output_size(::typeof(getindex), insize::Tuple, i1, irest...)
+    idxs = (i1, irest...)
     any(i -> i isa AbstractArray{Bool}, idxs) &&
         throw(ArgumentError("Boolean-mask gather size depends on mask values"))
     map(length, Base.index_shape(Base.to_indices(CartesianIndices(insize), idxs)...))
 end
-output_eltype(::typeof(getindex), T::Type, i1, i2, irest...) = T
+output_eltype(::typeof(getindex), T::Type, i1, irest...) = T
 
 # `count(f, itr)`/`any(f, itr)`/`all(f, itr)`/`map(f, itrs...)`/`filter(f, itr)`
 # (predicate/function-first forms) are NOT declared: their real argument order is

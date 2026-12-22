@@ -13,6 +13,20 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.11
+
+- `output_eltype`, `output_signature` and `alloc_output` give the element type
+  Julia returns where it is not the promoted or floating type of the input.
+  Matrix products and `dot` follow the product's own type, as with units or
+  vector elements. `mean`, `median` and `var` of rationals stay rational
+  instead of being rounded into a `Float64` buffer. Abstract element types
+  such as `Real` and `Any` give a bound that holds every result.
+- An operation that has no method for the element type, such as `sum` of
+  strings, raises `ArgumentError` instead of declaring `Union{}`.
+- `inferred_eltype` accepts one type per argument.
+- `infer_call` returns the same facts as before. The reasons for an
+  uncovered keyword of a reduction or scan are now one message.
+
 ## 0.1.10
 
 - `output_signature` and `alloc_output` now account for custom data and
