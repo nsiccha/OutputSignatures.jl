@@ -6,6 +6,10 @@ end
     include("metadata_shapes.jl")
 end
 
+@testitem "Metadata rules for copies, rearrangements and vector functions" begin
+    include("metadata_array_functions.jl")
+end
+
 @testitem "OutputSignatures" begin
     using OutputSignatures, Test
     using Statistics: quantile, mean, std, var, median

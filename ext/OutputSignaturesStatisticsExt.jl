@@ -1,6 +1,8 @@
 module OutputSignaturesStatisticsExt
 
 import OutputSignatures: output_size, output_eltype, output_signature
+using OutputSignatures: element_type, value_axes, scalar_info, _vector, _is_scalar, _machine_operand, _unknown,
+    _supported, _array_result, _known_dims, value_rank
 using OutputSignatures: ValueInfo, _floating, _floating_eltype, _MachineReal, _standard_storage
 import OutputSignatures: _infer_call, _reduction_call, _reduction_type
 import Statistics
@@ -51,10 +53,28 @@ const _Summary = Union{_Moment,typeof(Statistics.median)}
 output_size(::_Summary, ::Tuple) = ()
 output_eltype(f::_Summary, T::Type) = _floating_eltype(f, T)
 
-# Metadata: mean/std/var reduce like sum (fully, or along known `dims`). Their
+# Metadata: these reduce like sum (fully, or along known `dims`). Their
 # floating result keeps Float16/32/64 and turns machine integers into Float64.
-_reduction_type(::_Moment, T::Type) = _floating(T)
+_reduction_type(::_Summary, T::Type) = _floating(T)
 _infer_call(f::_Moment, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}}) =
     _reduction_call(f, args, kwargs)
+# median works on slices, so unlike a sum it has no result along a dimension
+# the array lacks.
+function _infer_call(f::typeof(Statistics.median), args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    dims = isempty(args) ? nothing : _known_dims(args[1], kwargs)
+    dims !== nothing && any(d -> d > value_rank(args[1]), dims) &&
+        return _unknown("median requires existing dims")
+    _reduction_call(f, args, kwargs)
+end
+
+# One value per probability, whatever the data's length.
+function _infer_call(::typeof(Statistics.quantile), args::Vector{ValueInfo})
+    length(args) == 2 && _vector(args[1]) && (_vector(args[2]) || _is_scalar(args[2])) &&
+        all(_machine_operand, args) ||
+        return _unknown("quantile covers a standard machine-real vector and a real or vector of probabilities")
+    v, p = args
+    E = _quantile_eltype(element_type(v), element_type(p))
+    _supported(_is_scalar(p) ? scalar_info(E) : _array_result(E, value_axes(p); container_type=Vector{E}))
+end
 
 end # module

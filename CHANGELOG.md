@@ -13,6 +13,19 @@ floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
 pins an older OutputSignatures commit is then refused when it resolves,
 instead of getting `:unknown` facts at run time.
 
+## 0.1.12
+
+`infer_call` covers sixteen more functions, for standard arrays of machine
+reals:
+
+- `prod`, and `count`, `any`, `all` of `Bool`s, fully or over known `dims`;
+- `identity`, `copy`, `reverse`, `sort`, `diff`, `vec` and `permutedims`;
+- with LinearAlgebra, `dot` of two vectors, `norm` and `diag`;
+- with Statistics, `median` and `quantile`.
+
+Reshaping a view or wrapper with `vec` or `permutedims` keeps the element type
+and axes but is `:unknown`, because the lazy result is not standard storage.
+
 ## 0.1.11
 
 - `output_eltype`, `output_signature` and `alloc_output` give the element type

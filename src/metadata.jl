@@ -487,11 +487,7 @@ function _product(a::ValueInfo, b::ValueInfo)
     P, m, n = _matprod_type(A, B), _operand_axis(a, 1), _operand_axis(b, 2)
     if _row(a)
         _matrix(b) && return _supported(_row_result(a.family, P, n))
-        # The dot product's type for two Bool vectors differs across Julia
-        # versions and lengths (an empty one is Bool on Julia 1.10).
-        A === Bool && B === Bool && return _unknown("Bool row-vector dot product type is version dependent",
-                                                    ValueInfo(type_bound=Integer, element_type=Integer, axes=()))
-        return _supported(scalar_info(P))
+        return _dot_product(A, B)
     end
     _vector(b) && return _supported(_array_result(P, (m,); container_type=Vector{P}))
     # An outer product with a row vector is elementwise; with a one-row matrix
@@ -499,6 +495,13 @@ function _product(a::ValueInfo, b::ValueInfo)
     T = _vector(a) && _row(b) ? _binary_type(*, A, B) : P
     _supported(_array_result(T, (m, n); container_type=_materialized(T, 2)))
 end
+
+# The type for two Bool vectors differs across Julia versions and lengths (an
+# empty dot product is Bool on Julia 1.10).
+_dot_product(A::Type, B::Type) = A === Bool && B === Bool ?
+    _unknown("Bool dot product type is version dependent",
+             ValueInfo(type_bound=Integer, element_type=Integer, axes=())) :
+    _supported(scalar_info(_matprod_type(A, B)))
 
 # A row times a vector gives a scalar. In a chain, contracting it before
 # the row meets a matrix changes both the shape and the axes that must agree.
@@ -687,10 +690,15 @@ _sum_type(T::Type{<:Signed}) = sizeof(T) < sizeof(Int) ? Int : T
 _sum_type(T::Type{<:Unsigned}) = sizeof(T) < sizeof(UInt) ? UInt : T
 _sum_type(T::Type{<:AbstractFloat}) = T
 const _Extremum = Union{typeof(minimum),typeof(maximum)}
+const _Quantifier = Union{typeof(any),typeof(all)}
 _reduction_type(::typeof(sum), T::Type) = _sum_type(T)
+_reduction_type(::typeof(prod), T::Type) = _prod_type(T)
 _reduction_type(::_Extremum, T::Type) = T
+# These need Bool elements; `nothing` is no covered result.
+_reduction_type(::typeof(count), T::Type) = T === Bool ? Int : nothing
+_reduction_type(::_Quantifier, T::Type) = T === Bool ? Bool : nothing
 _reduces_scalar(@nospecialize(f)) = false
-_reduces_scalar(::typeof(sum)) = true
+_reduces_scalar(::Union{typeof(sum),typeof(prod),typeof(count),_Quantifier}) = true
 
 # The covered keyword: an array's `dims`, known to be a positive Int or a tuple
 # of them. Returns that value, or `nothing` for any other keywords.
@@ -719,6 +727,7 @@ function _reduction_call(f, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,
     _machine_operand(a) && (_array(a) || _reduces_scalar(f)) ||
         return _unknown("this reduction requires standard machine-real operands")
     S = _reduction_type(f, element_type(a))
+    S === nothing && return _unknown("this reduction requires Bool elements")
     isempty(kwargs) && return _supported(scalar_info(S))
     dims = _known_dims(a, kwargs)
     dims === nothing &&
@@ -729,8 +738,8 @@ function _reduction_call(f, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,
     end
     _supported(_array_result(S, Tuple(axs); container_type=_similar_container(a, S, length(axs))))
 end
-_infer_call(f::Union{typeof(sum),_Extremum}, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}}) =
-    _reduction_call(f, args, kwargs)
+_infer_call(f::Union{typeof(sum),typeof(prod),typeof(count),_Quantifier,_Extremum}, args::Vector{ValueInfo},
+            kwargs::Vector{Pair{Symbol,ValueInfo}}) = _reduction_call(f, args, kwargs)
 
 # ── concatenation ───────────────────────────────────────────────────────
 
@@ -805,4 +814,97 @@ function _infer_call(f::Union{typeof(cumsum),typeof(cumprod)}, args::Vector{Valu
     end
     _row(a) && return _supported(_row_result(a.family, S, value_axes(a)[2]))
     _supported(_array_result(S, value_axes(a); container_type=_similar_container(a, S, value_rank(a))))
+end
+
+# ── copies and rearrangements ───────────────────────────────────────────
+
+# One array operand of machine-real elements, or `nothing`.
+_only_array(args::Vector{ValueInfo}) =
+    length(args) == 1 && _array(args[1]) && _machine(element_type(args[1])) ? args[1] : nothing
+
+# An existing dimension: `dims` when given, else a vector's only one. Base
+# requires `dims` otherwise.
+function _known_dim(a::ValueInfo, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    isempty(kwargs) && return _vector(a) ? 1 : nothing
+    d = _known_dims(a, kwargs)
+    d isa Int && d <= value_rank(a) ? d : nothing
+end
+
+_infer_call(::typeof(identity), args::Vector{ValueInfo}) =
+    length(args) == 1 && _machine_operand(args[1]) ? _supported(args[1]) :
+        _unknown("identity covers one standard machine-real operand")
+
+# Same axes in fresh standard storage. A copied or reversed row vector stays
+# a row of its kind; a sorted one is a matrix.
+_rearranged(a::ValueInfo) = _supported(_array_result(element_type(a), value_axes(a);
+    container_type=_similar_container(a, element_type(a), value_rank(a))))
+_same_kind(a::ValueInfo) = _row(a) ? _supported(_rebuilt(a, element_type(a))) : _rearranged(a)
+
+function _infer_call(::typeof(copy), args::Vector{ValueInfo})
+    length(args) == 1 && _machine_scalar(args[1]) && return _supported(args[1])
+    a = _only_array(args)
+    a === nothing ? _unknown("copy covers one standard machine-real operand") : _same_kind(a)
+end
+function _infer_call(::typeof(reverse), args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    a = _only_array(args)
+    a === nothing && return _unknown("reverse covers one standard machine-real array")
+    isempty(kwargs) || _known_dim(a, kwargs) !== nothing ||
+        return _unknown("the only covered keyword of reverse is dims, a known dimension of the array")
+    _same_kind(a)
+end
+function _infer_call(::typeof(sort), args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    a = _only_array(args)
+    a === nothing && return _unknown("sort covers one standard machine-real array")
+    # Base has no `dims` for a vector.
+    _vector(a) == isempty(kwargs) && _known_dim(a, kwargs) !== nothing ||
+        return _unknown("sort covers a vector, or a higher-rank array along a known dims")
+    _rearranged(a)
+end
+
+# One element fewer along the dimension, and none for an empty one.
+function _infer_call(::typeof(diff), args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    a = _only_array(args)
+    a === nothing && return _unknown("diff covers one standard machine-real array")
+    d = _known_dim(a, kwargs)
+    d === nothing && return _unknown("diff covers a vector, or an array along a known dims")
+    n = axis_length(value_axes(a)[d])
+    T = _binary_type(-, element_type(a), element_type(a))
+    axs = Base.setindex(value_axes(a), n === nothing ? nothing : Base.OneTo(max(n - 1, 0)), d)
+    _supported(_array_result(T, axs; container_type=Array{T,length(axs)}))
+end
+
+# Reshaping an Array or BitArray gives another one. A view or wrapper gives a
+# lazy reshape, which is not standard storage.
+function _reshaped(a::ValueInfo, axs::Tuple)
+    T, N = element_type(a), length(axs)
+    type_bound(a) <: Union{Array,BitArray} &&
+        return _supported(_array_result(T, axs; container_type=_similar_container(a, T, N)))
+    _unknown("reshaping a view or wrapper gives no standard storage",
+             ValueInfo(type_bound=AbstractArray{T,N}, element_type=T, axes=axs))
+end
+# The axis of all elements in order: known lengths multiply, and a single
+# axis among singletons keeps its name.
+function _linear_axis(a::ValueInfo)
+    n = value_length(a)
+    n === nothing || return Base.OneTo(n)
+    axs = filter(ax -> axis_length(ax) != 1, value_axes(a))
+    length(axs) == 1 ? only(axs) : nothing
+end
+function _infer_call(::typeof(vec), args::Vector{ValueInfo})
+    a = _only_array(args)
+    a === nothing && return _unknown("vec covers one standard machine-real array")
+    _vector(a) && return _supported(a)
+    _row(a) && return _infer_call(transpose, args)
+    _reshaped(a, (_linear_axis(a),))
+end
+function _infer_call(::typeof(permutedims), args::Vector{ValueInfo})
+    a = isempty(args) ? nothing : _only_array(args[1:1])
+    a === nothing && return _unknown("permutedims covers a standard machine-real array")
+    N = value_rank(a)
+    length(args) == 1 && N == 1 && return _reshaped(a, (Base.OneTo(1), value_axes(a)[1]))
+    perm = length(args) == 1 && N == 2 ? (2, 1) : length(args) == 2 ? _constant(args[2]) : nothing
+    perm isa Union{Tuple{Vararg{Int}},Vector{Int}} && length(perm) == N && isperm(perm) ||
+        return _unknown("permutedims covers a vector, a matrix, or a known permutation of the dimensions")
+    T = element_type(a)
+    _supported(_array_result(T, ntuple(d -> value_axes(a)[perm[d]], N); container_type=_similar_container(a, T, N)))
 end

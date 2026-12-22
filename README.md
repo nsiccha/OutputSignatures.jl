@@ -12,7 +12,7 @@ output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
 alloc_output(f, x, args...)       # -> similar(x, eltype, size)
 ```
 
-## Metadata queries (v0.1.9)
+## Metadata queries
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -119,8 +119,17 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `infer_call`. Explicit `(A * r) * x` needs two calls and produces a
   vector when the dimensions agree;
 - undotted array `+`/`-` and array `/` scalar;
-- `sum`, `minimum`, `maximum`, and with the Statistics extension
-  `mean`/`std`/`var`, fully or over known `dims`;
+- `sum`, `prod`, `minimum`, `maximum`, the `Bool` reductions `count`, `any`
+  and `all`, and with the Statistics extension `mean`, `median`, `std` and
+  `var`, fully or over known `dims` (`median` needs dimensions that exist);
+- `identity`, `copy`, `reverse`, `sort` and `diff`, the last three also along
+  a known `dims`. A copied or reversed row vector stays a row;
+- `vec` and `permutedims`. Reshaping a view or wrapper keeps the element type
+  and axes but is `:unknown`, because the lazy result is not standard storage;
+- with the LinearAlgebra extension `dot` of two vectors, `norm` and `diag`,
+  and with Statistics `quantile(v, p)` for one or a vector of probabilities.
+  Its element type depends on both arguments: `quantile(Float32[0, 1], 0.25)`
+  is a `Float64`, and a `Float32` probability keeps `Float32`;
 - `cumsum`/`cumprod`, which keep their operand's axes: a vector with or
   without `dims`, and any standard array or row vector over a known integer
   `dims` (a row vector stays a row). Julia iterates a scalar operand into a
@@ -133,10 +142,10 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `Any`. Scalar parts must be machine-real.
 
 Arithmetic rules account for Boolean results, integer-power typing,
-`sum`/`cumsum`/`cumprod` widening and LinearAlgebra's product element type.
+`sum`/`prod`/`cumsum`/`cumprod` widening and LinearAlgebra's product element type.
 Boolean scalar scaling allows both ordinary arrays and `BitArray`s, while
 keeping exact element, shape and array-family facts.
-Floating functions (and `mean`/`std`/`var`) return `Float64` for machine
+Floating functions (and `mean`/`median`/`std`/`var`/`norm`) return `Float64` for machine
 integers and `Bool` and keep `Float16/32/64`; `abs`, `minimum` and `maximum`
 keep the element type, and a `Bool` `minimum`/`maximum` over `dims` of a
 `BitArray` (or a view of one) stays a `BitArray`. `logaddexp` returns the
