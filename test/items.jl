@@ -218,6 +218,79 @@ end
     end
 end
 
+@testitem "Declared element types follow Julia's own result types" setup=[BufferChecks] begin
+    using LinearAlgebra, Statistics
+
+    # A product type that is not the operands' promoted type, as with units.
+    struct Metre <: Number
+        v::Float64
+    end
+    struct SquareMetre <: Number
+        v::Float64
+    end
+    Base.:*(a::Metre, b::Metre) = SquareMetre(a.v * b.v)
+    Base.:+(a::SquareMetre, b::SquareMetre) = SquareMetre(a.v + b.v)
+    Base.muladd(a::Metre, b::Metre, c::SquareMetre) = a * b + c
+    Base.zero(::Union{Metre,Type{Metre}}) = Metre(0.0)
+    Base.zero(::Union{SquareMetre,Type{SquareMetre}}) = SquareMetre(0.0)
+    Base.conj(a::Metre) = a
+    LinearAlgebra.dot(a::Metre, b::Metre) = a * b
+    A, x = Metre.([1.0 2.0; 3.0 4.0]), Metre.([1.0, 2.0])
+    for (f, args) in ((*, (A, x)), (*, (A, A)), (dot, (x, x)))
+        @test output_signature(f, args...).eltype === SquareMetre
+        check_buffer(f, args...)
+    end
+    # Elements that are vectors themselves: a dot product is still a number.
+    nested = [[1.0, 2.0], [3.0, 4.0]]
+    @test output_signature(dot, nested, nested) == (; size=(), eltype=Float64)
+    check_buffer(dot, nested, nested)
+
+    # Rationals keep an exact mean, median and variance; std needs a root.
+    q = [1//3, 1//2, 1//7]
+    for (f, E) in ((mean, Rational{Int}), (median, Rational{Int}), (var, Rational{Int}), (std, Float64), (norm, Float64))
+        @test output_signature(f, q).eltype === E === typeof(f(q))
+        check_buffer(f, q)
+    end
+    # An abstract element type gives a bound that holds any result.
+    for v in (Real[1//3, 1//2], Any[1, 2.5]), f in (mean, median, std, var, norm)
+        check_buffer(f, v)
+    end
+    # No method can return: there is no element type to declare.
+    for f in (sum, cumsum, diff)
+        @test_throws ArgumentError output_signature(f, ["a", "b"])
+    end
+
+    types = (Bool, Int8, Int64, UInt16, Float16, Float32, Float64, BigInt, BigFloat, ComplexF32, Complex{Int})
+    for T in types, f in (mean, median, std, var, norm)
+        f === median && T <: Complex && continue
+        v = T[1, 0, 1]
+        @test output_signature(f, v) == (; size=(), eltype=typeof(f(v)))
+    end
+    for T in types, S in (Bool, Int8, Float32, Float64, ComplexF64)
+        u, v = T[1, 1], S[1, 0]
+        @test output_signature(dot, u, v).eltype === typeof(dot(u, v))
+        @test output_signature(*, T[1 0; 1 1], v).eltype === eltype(T[1 0; 1 1] * v)
+    end
+end
+
+@testitem "Every gather form is sized by Base's index rules" setup=[BufferChecks] begin
+    v, M, T3 = collect(1.0:6), reshape(1.0:12, 3, 4) |> collect, reshape(1.0:24, 2, 3, 4) |> collect
+    linear = (2, UInt8(2), :, [1, 3, 1], Int[], [1 2; 3 4], 2:4, 1:0, fill(3))
+    for x in (v, M, T3), i in linear
+        check_buffer(getindex, x, i)
+    end
+    for idx in ((CartesianIndex(2, 3),), ([CartesianIndex(1, 1), CartesianIndex(3, 4)],),
+                (2, 3), (:, 2), (:, [4 1]), ([1 2; 3 1], 2:3), (CartesianIndex(2, 3), 1), (:, :))
+        check_buffer(getindex, M, idx...)
+    end
+    # A mask's length is in its values; the other forms are not indices.
+    for i in (trues(12), v[1:3] .> 1, true, 1.0, "a", nothing)
+        @test_throws ArgumentError output_signature(getindex, M, i)
+    end
+    @test_throws ArgumentError output_signature(getindex, M, trues(3), 1)
+    @test_throws ArgumentError output_signature(getindex, M)
+end
+
 @testitem "OutputSignatures multi-dim gather" begin
     using OutputSignatures, Test
     using Statistics: quantile, mean, std, var, median

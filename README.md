@@ -212,6 +212,11 @@ masks). Cartesian `A[i, group]` / `A[:, cols]` with 2+ indices follow Base's
 result shape for ordinary matrices. The `Statistics` (`quantile`/`mean`/…) and `LinearAlgebra`
 (`*`/`dot`/`norm`/`diag`) extensions provide additional rules.
 
+Matrix products, `dot`, `mean`, `median`, `var`, `std` and `norm` declare the
+type Julia returns, which need not be the promoted or floating input type: the
+mean of rationals is rational, and a product of two lengths is an area. For an
+abstract element type the declaration is a bound, possibly `Any`.
+
 Quantile element types account for both the data and probability types:
 `quantile(Float32[0, 1], 0.25)` returns `Float64`, while a `Float32`
 probability keeps `Float32`. Integer probabilities can give integer results.

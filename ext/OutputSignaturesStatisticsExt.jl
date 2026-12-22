@@ -1,7 +1,7 @@
 module OutputSignaturesStatisticsExt
 
 import OutputSignatures: output_size, output_eltype, output_signature
-using OutputSignatures: ValueInfo, _floating, _MachineReal, _standard_storage
+using OutputSignatures: ValueInfo, _floating, _floating_eltype, _MachineReal, _standard_storage
 import OutputSignatures: _infer_call, _reduction_call, _reduction_type
 import Statistics
 
@@ -45,19 +45,14 @@ function output_signature(f::typeof(Statistics.quantile), x, p::_Probability)
     (; size=output_size(f, size(x), p), eltype=E)
 end
 
-# mean/std/var/median: full reduction to a scalar, always floating-point.
-output_size(::typeof(Statistics.mean), ::Tuple) = ()
-output_eltype(::typeof(Statistics.mean), T::Type) = float(T)
-output_size(::typeof(Statistics.std), ::Tuple) = ()
-output_eltype(::typeof(Statistics.std), T::Type) = real(float(T))
-output_size(::typeof(Statistics.var), ::Tuple) = ()
-output_eltype(::typeof(Statistics.var), T::Type) = real(float(T))
-output_size(::typeof(Statistics.median), ::Tuple) = ()
-output_eltype(::typeof(Statistics.median), T::Type) = float(T)
+# mean/std/var/median: full reduction to a scalar.
+const _Moment = Union{typeof(Statistics.mean),typeof(Statistics.std),typeof(Statistics.var)}
+const _Summary = Union{_Moment,typeof(Statistics.median)}
+output_size(::_Summary, ::Tuple) = ()
+output_eltype(f::_Summary, T::Type) = _floating_eltype(f, T)
 
 # Metadata: mean/std/var reduce like sum (fully, or along known `dims`). Their
 # floating result keeps Float16/32/64 and turns machine integers into Float64.
-const _Moment = Union{typeof(Statistics.mean),typeof(Statistics.std),typeof(Statistics.var)}
 _reduction_type(::_Moment, T::Type) = _floating(T)
 _infer_call(f::_Moment, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}}) =
     _reduction_call(f, args, kwargs)

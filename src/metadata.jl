@@ -117,6 +117,8 @@ element_type(v::ValueInfo) = v.element_type
 value_axes(v::ValueInfo) = v.axes
 value_rank(v::ValueInfo) = v.axes === nothing ? nothing : length(v.axes)
 known_value(v::ValueInfo) = v.constant
+# The declared constant itself, or `UnknownValue()`.
+_constant(v::ValueInfo) = v.constant isa KnownValue ? v.constant.value : v.constant
 function value_length(v::ValueInfo)
     v.axes === nothing && return nothing
     n = 1
@@ -215,6 +217,9 @@ _row(v::ValueInfo) = v.family === :adjoint_vector || v.family === :transpose_vec
 _array(v::ValueInfo) = (v.family === :standard_array || _row(v)) && something(value_rank(v), 0) >= 1
 _vector(v::ValueInfo) = v.family === :standard_array && value_rank(v) == 1
 _matrix(v::ValueInfo) = v.family === :standard_array && value_rank(v) == 2
+_machine_operand(v::ValueInfo) = (_array(v) || _is_scalar(v)) && _machine(element_type(v))
+# Row vectors of one kind, which several array methods keep as that kind.
+_same_rows(vs) = _row(vs[1]) && all(v -> v.family === vs[1].family, vs)
 
 _element_info(T::Type) = T <: Number ? scalar_info(T) : ValueInfo(type_bound=T)
 _array_result(T::Type, axs::Tuple; container_type::Type) =
@@ -229,7 +234,7 @@ _plain(v::ValueInfo) = type_bound(v) <: Union{Array,BitArray,SubArray}
 _elementwise_container(T::Type, N::Int, operands) =
     all(_plain, operands) ? _materialized(T, N) : AbstractArray{T,N}
 _rebuilt(v::ValueInfo, T::Type) =
-    _row(v) ? ValueInfo(AbstractMatrix{T}, T, value_axes(v), UnknownValue(), v.family) :
+    _row(v) ? _row_result(v.family, T, value_axes(v)[2]) :
         _array_result(T, value_axes(v); container_type=_elementwise_container(T, value_rank(v), (v,)))
 
 # ── axis algebra ────────────────────────────────────────────────────────
@@ -253,10 +258,9 @@ function _equal_axis(axs)
     known === nothing ? named : known
 end
 
-# One broadcast dimension; operands of lower rank behave as singletons. A known
-# non-singleton length decides the successful result (0 with 1 is 0). Only one
-# distinct name with singletons stays named: an unknown or second name may be
-# the stretched singleton.
+# One broadcast dimension. A known non-singleton length decides the successful
+# result (0 with 1 is 0). Only one distinct name with singletons stays named:
+# an unknown or second name may be the stretched singleton.
 function _broadcast_axis(axs)
     known = nothing
     named = nothing
@@ -274,6 +278,16 @@ function _broadcast_axis(axs)
     known !== nothing && return known
     ambiguous && return nothing
     named === nothing ? Base.OneTo(1) : named
+end
+
+# An operand's axis along dimension d. As in Base's axes(x, d), dimensions
+# beyond the rank have length 1: a vector is one column and a scalar 1×1.
+_operand_axis(v::ValueInfo, d::Int) = (axs = value_axes(v)::Tuple; d <= length(axs) ? axs[d] : Base.OneTo(1))
+
+# Combine N dimensions of the operands' axes, each by the same rule.
+function _combined_axes(combine, vs, N::Int)
+    axs = map(d -> combine(Any[_operand_axis(v, d) for v in vs]), Tuple(1:N))
+    any(a -> a === _CONFLICT, axs) ? _CONFLICT : axs
 end
 
 # The axis of a concatenation along one dimension: a single part keeps its
@@ -318,15 +332,13 @@ _scalar_result_type(@nospecialize(f), args::Vector{ValueInfo}) =
 # behavior differs from an ordinary ^ call. Inspect the explicit Val constant
 # as data; do not specialize a metadata walker on its exponent parameter.
 function _literal_exponent(v::ValueInfo)
-    c = known_value(v)
-    c isa KnownValue && c.value isa Val || return nothing
-    p = typeof(c.value).parameters[1]
+    c = _constant(v)
+    c isa Val || return nothing
+    p = typeof(c).parameters[1]
     p isa _MachineInteger ? p : nothing
 end
 function _scalar_result_type(::typeof(Base.literal_pow), args::Vector{ValueInfo})
-    length(args) == 3 || return nothing
-    f = known_value(args[1])
-    f isa KnownValue && f.value === (^) || return nothing
+    length(args) == 3 && _constant(args[1]) === (^) || return nothing
     p = _literal_exponent(args[3])
     p === nothing && return nothing
     T = element_type(args[2])
@@ -414,23 +426,19 @@ function _infer_call(f::typeof(Base.literal_pow), args::Vector{ValueInfo})
         _supported(scalar_info(T))
 end
 
-_machine_operands(args::Vector{ValueInfo}) =
-    all(v -> (_array(v) || _is_scalar(v)) && _machine(element_type(v)), args)
-
 # Undotted `+`/`-` require equal axes (no singleton expansion) and equal rank.
 # Row vectors of one kind stay row vectors; any other mix materializes.
 function _array_call(f::Union{typeof(+),typeof(-)}, args::Vector{ValueInfo})
-    all(_array, args) && _machine_operands(args) ||
+    all(_array, args) && all(_machine_operand, args) ||
         return _unknown("undotted +/- apply to standard machine-real arrays of equal shape")
     T = _arithmetic_type(f, Type[element_type(v) for v in args])
     T === nothing && return _unknown("no rule for this arity")
     length(args) == 1 && return _unary_array(f, args[1], T)
     N = value_rank(args[1])
     all(v -> value_rank(v) == N, args) || return _unknown("operands of different rank")
-    axs = map(d -> _equal_axis(Any[value_axes(v)[d] for v in args]), Tuple(1:N))
-    any(a -> a === _CONFLICT, axs) && return _incompatible("undotted +/- operands have different axes")
-    kind = args[1].family
-    _row(args[1]) && all(v -> v.family === kind, args) && return _supported(_row_result(kind, T, axs[2]))
+    axs = _combined_axes(_equal_axis, args, N)
+    axs === _CONFLICT && return _incompatible("undotted +/- operands have different axes")
+    _same_rows(args) && return _supported(_row_result(args[1].family, T, axs[2]))
     _supported(_array_result(T, axs; container_type=_elementwise_container(T, N, args)))
 end
 
@@ -458,7 +466,7 @@ end
 function _array_call(f::typeof(/), args::Vector{ValueInfo})
     length(args) == 2 && _array(args[1]) && _is_scalar(args[2]) ||
         return _unknown("undotted / covers an array divided by a scalar")
-    _machine_operands(args) || return _unknown("scaling requires machine-real operands")
+    all(_machine_operand, args) || return _unknown("scaling requires machine-real operands")
     _scaled(f, args[1], args[2])
 end
 
@@ -469,38 +477,28 @@ function _product(a::ValueInfo, b::ValueInfo)
     _is_scalar(a) && _is_scalar(b) && return _supported(scalar_info(_binary_type(*, A, B)))
     _is_scalar(a) && return _scaled(*, b, a)
     _is_scalar(b) && return _scaled(*, a, b)
-    P = _matprod_type(A, B)
-    ra, rb = value_axes(a), value_axes(b)
-    if _row(a)
-        if _vector(b)
-            dot = _contracted(ra[2], rb[1], () -> scalar_info(P))
-            dot.status === :incompatible && return dot
-            # The dot product's type for two Bool vectors differs across Julia
-            # versions and lengths (an empty one is Bool on Julia 1.10).
-            A === Bool && B === Bool && return _unknown("Bool row-vector dot product type is version dependent",
-                                                        ValueInfo(type_bound=Integer, element_type=Integer, axes=()))
-            return dot
-        end
-        _matrix(b) && return _contracted(ra[2], rb[1], () -> _row_result(a.family, P, rb[2]))
-    elseif _vector(a)
-        # An outer product with a row vector is elementwise; with a one-row
-        # matrix it is a matrix product.
-        if _row(b)
-            T = _binary_type(*, A, B)
-            return _supported(_array_result(T, (ra[1], rb[2]); container_type=_materialized(T, 2)))
-        end
-        _matrix(b) && return _contracted(Base.OneTo(1), rb[1],
-            () -> _array_result(P, (ra[1], rb[2]); container_type=Matrix{P}))
-    elseif _matrix(a)
-        _vector(b) && return _contracted(ra[2], rb[1],
-            () -> _array_result(P, (ra[1],); container_type=Vector{P}))
-        (_matrix(b) || _row(b)) && return _contracted(ra[2], rb[1],
-            () -> _array_result(P, (ra[1], rb[2]); container_type=Matrix{P}))
+    # LinearAlgebra multiplies a vector or row as the matrix it stands for.
+    # Two vectors, two rows and higher ranks have no covered product.
+    if max(value_rank(a), value_rank(b)) > 2 || (_vector(a) && _vector(b)) || (_row(a) && _row(b))
+        return _unknown("no product rule for these operand ranks")
     end
-    _unknown("no product rule for these operand ranks")
+    _equal_axis((_operand_axis(a, 2), _operand_axis(b, 1))) === _CONFLICT &&
+        return _incompatible("product inner dimensions differ")
+    P, m, n = _matprod_type(A, B), _operand_axis(a, 1), _operand_axis(b, 2)
+    if _row(a)
+        _matrix(b) && return _supported(_row_result(a.family, P, n))
+        # The dot product's type for two Bool vectors differs across Julia
+        # versions and lengths (an empty one is Bool on Julia 1.10).
+        A === Bool && B === Bool && return _unknown("Bool row-vector dot product type is version dependent",
+                                                    ValueInfo(type_bound=Integer, element_type=Integer, axes=()))
+        return _supported(scalar_info(P))
+    end
+    _vector(b) && return _supported(_array_result(P, (m,); container_type=Vector{P}))
+    # An outer product with a row vector is elementwise; with a one-row matrix
+    # it is a matrix product.
+    T = _vector(a) && _row(b) ? _binary_type(*, A, B) : P
+    _supported(_array_result(T, (m, n); container_type=_materialized(T, 2)))
 end
-_contracted(x, y, result) = _equal_axis((x, y)) === _CONFLICT ?
-    _incompatible("product inner dimensions differ") : _supported(result())
 
 # A row times a vector gives a scalar. In a chain, contracting it before
 # the row meets a matrix changes both the shape and the axes that must agree.
@@ -508,7 +506,7 @@ function _array_call(::typeof(*), args::Vector{ValueInfo})
     length(args) >= 2 || return _unknown("a product needs at least two operands")
     # A later custom operand can select its own multi-argument method, so a
     # prefix's shape conflict says nothing about the complete call in that case.
-    _machine_operands(args) || return _unknown("products require standard machine-real operands")
+    all(_machine_operand, args) || return _unknown("products require standard machine-real operands")
     result = _product_chain(args)
     length(args) > 2 && result.status === :supported && any(v -> element_type(v) === Bool, args) &&
         return _unknown("the element type of a chained product with Bool operands depends on its order",
@@ -567,9 +565,8 @@ _row_kind(::typeof(transpose)) = :transpose_vector
 function _infer_call(f::Union{typeof(adjoint),typeof(transpose)}, args::Vector{ValueInfo})
     length(args) == 1 || return _unknown("adjoint/transpose take one operand")
     a = args[1]
+    _machine_operand(a) || return _unknown("adjoint/transpose rules cover standard machine-real values")
     T = element_type(a)
-    _machine(T) && (_array(a) || _is_scalar(a)) ||
-        return _unknown("adjoint/transpose rules cover standard machine-real values")
     _is_scalar(a) && return _supported(a)
     axs = value_axes(a)
     _row(a) && return _supported(_array_result(T, (axs[2],); container_type=AbstractVector{T}))
@@ -581,7 +578,7 @@ end
 # ── indexing ────────────────────────────────────────────────────────────
 
 _position(i::ValueInfo) =
-    _is_scalar(i) && _machine(type_bound(i)) && type_bound(i) <: Integer && type_bound(i) !== Bool
+    _machine_scalar(i) && type_bound(i) <: Integer && type_bound(i) !== Bool
 _integer_array(i::ValueInfo) = _array(i) && _machine(element_type(i)) && element_type(i) <: Integer
 
 @inline function _indexed_row(a::ValueInfo, ax)
@@ -646,34 +643,30 @@ end
 # ── broadcast ───────────────────────────────────────────────────────────
 
 function _broadcast_scalar(v::ValueInfo)
-    _machine_scalar(v) && return true
-    # Base makes these literal_pow control arguments scalar-like via Ref.
-    c = known_value(v)
-    c isa KnownValue && (c.value === (^) || _literal_exponent(v) !== nothing)
+    # Base makes the literal_pow control arguments scalar-like via Ref.
+    _machine_scalar(v) || _constant(v) === (^) || _literal_exponent(v) !== nothing
 end
 
 function _infer_call(::typeof(broadcast), args::Vector{ValueInfo})
     length(args) >= 2 || return _unknown("broadcast requires a callable and data operands")
-    f = known_value(args[1])
-    f isa KnownValue || return _unknown("broadcast callable is not known")
+    f = _constant(args[1])
+    f isa UnknownValue && return _unknown("broadcast callable is not known")
     operands = args[2:end]
     all(v -> _array(v) || _broadcast_scalar(v), operands) ||
         return _unknown("broadcast container/scalar semantics are not established")
-    T = _scalar_result_type(f.value, operands)
+    T = _scalar_result_type(f, operands)
     arrays = filter(_array, operands)
     isempty(arrays) && return T === nothing ?
         _unknown("no scalar broadcast rule") : _scalar_value(T)
     N = maximum(value_rank, arrays)
-    axs = map(d -> _broadcast_axis(Any[value_axes(v)[d] for v in arrays if value_rank(v) >= d]), Tuple(1:N))
-    any(a -> a === _CONFLICT, axs) && return _incompatible("broadcast axes are incompatible")
+    axs = _combined_axes(_broadcast_axis, arrays, N)
+    axs === _CONFLICT && return _incompatible("broadcast axes are incompatible")
     E = _widened_eltype(T)
     # broadcast(f, ...) over row vectors of one kind (and scalars) returns that
     # row kind, whereas dot syntax materializes a Matrix; neither is promised.
-    kind = arrays[1].family
-    if _row(arrays[1]) && all(v -> v.family === kind, arrays)
+    _same_rows(arrays) &&
         return _unknown("broadcast and dot syntax materialize row vectors differently",
                         ValueInfo(type_bound=AbstractMatrix{<:E}, element_type=E, axes=axs))
-    end
     T === nothing && return _unknown("broadcast element result type is unknown",
                                      _array_result(Any, axs; container_type=AbstractArray{<:Any,N}))
     isconcretetype(T) || return _unknown("the broadcast element type depends on the operand values",
@@ -699,13 +692,13 @@ _reduction_type(::_Extremum, T::Type) = T
 _reduces_scalar(@nospecialize(f)) = false
 _reduces_scalar(::typeof(sum)) = true
 
-function _known_dims(v::ValueInfo)
-    c = known_value(v)
-    c isa KnownValue || return nothing
-    d = c.value
+# The covered keyword: an array's `dims`, known to be a positive Int or a tuple
+# of them. Returns that value, or `nothing` for any other keywords.
+function _known_dims(a::ValueInfo, kwargs::Vector{Pair{Symbol,ValueInfo}})
+    _array(a) && length(kwargs) == 1 && first(kwargs[1]) === :dims || return nothing
+    d = _constant(last(kwargs[1]))
     dim(x) = x isa Int && x >= 1
-    dim(d) && return (d,)
-    d isa Tuple && all(dim, d) ? d : nothing
+    dim(d) || d isa Tuple && all(dim, d) ? d : nothing
 end
 
 # Base allocates a `dims` reduction as similar(A, S, dims) and a scan as
@@ -723,14 +716,13 @@ end
 function _reduction_call(f, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
     length(args) == 1 || return _unknown("only the single-argument reduction is covered")
     a = args[1]
-    (_array(a) || _reduces_scalar(f) && _is_scalar(a)) && _machine(element_type(a)) ||
+    _machine_operand(a) && (_array(a) || _reduces_scalar(f)) ||
         return _unknown("this reduction requires standard machine-real operands")
     S = _reduction_type(f, element_type(a))
     isempty(kwargs) && return _supported(scalar_info(S))
-    _array(a) && length(kwargs) == 1 && first(kwargs[1]) === :dims ||
-        return _unknown("only the dims keyword on an array is covered")
-    dims = _known_dims(last(kwargs[1]))
-    dims === nothing && return _unknown("dims must be a known positive integer or tuple of them")
+    dims = _known_dims(a, kwargs)
+    dims === nothing &&
+        return _unknown("the only covered keyword is an array's dims, a known positive integer or tuple of them")
     axs = Any[value_axes(a)...]
     for d in dims
         d <= length(axs) && (axs[d] = Base.OneTo(1))
@@ -760,7 +752,7 @@ function _infer_call(::typeof(vcat), args::Vector{ValueInfo})
     all(v -> _vector(v) || _machine_scalar(v), args) ||
         return _unknown("vcat requires standard vectors and machine-real scalars")
     T = _concatenated_eltype(args)
-    n = _concatenated_axis(Any[_is_scalar(v) ? Base.OneTo(1) : value_axes(v)[1] for v in args])
+    n = _concatenated_axis(Any[_operand_axis(v, 1) for v in args])
     _concatenation(T, _array_result(something(T, Any), (n,); container_type=_eltype_bound(AbstractVector, T)))
 end
 
@@ -771,17 +763,16 @@ function _infer_call(::typeof(hcat), args::Vector{ValueInfo})
     isempty(args) && return _unknown("empty argument list has no hcat rule")
     all(v -> _array(v) && value_rank(v) <= 2 || _machine_scalar(v), args) ||
         return _unknown("hcat requires standard arrays of rank ≤ 2 and machine-real scalars")
-    rows = _equal_axis(Any[_is_scalar(v) ? Base.OneTo(1) : value_axes(v)[1] for v in args])
+    rows = _equal_axis(Any[_operand_axis(v, 1) for v in args])
     rows === _CONFLICT && return _incompatible("hcat operands have different row counts")
-    cols = _concatenated_axis(Any[value_rank(v) == 2 ? value_axes(v)[2] : Base.OneTo(1) for v in args])
+    cols = _concatenated_axis(Any[_operand_axis(v, 2) for v in args])
     T = _concatenated_eltype(args)
     E = something(T, Any)
     parts = filter(!_is_scalar, args)
     isempty(parts) &&
         return _concatenation(T, _array_result(E, (rows, cols); container_type=_eltype_bound(Matrix, T)))
-    kind = parts[1].family
-    _row(parts[1]) && all(v -> v.family === kind, parts) &&
-        return _concatenation(T, _row_result(kind, E, cols; container_type=_eltype_bound(AbstractMatrix, T)))
+    _same_rows(parts) && return _concatenation(T,
+        _row_result(parts[1].family, E, cols; container_type=_eltype_bound(AbstractMatrix, T)))
     _concatenation(T, _array_result(E, (rows, cols); container_type=_eltype_bound(AbstractMatrix, T)))
 end
 
@@ -794,12 +785,6 @@ _prod_type(T::Type) = _sum_type(T)
 _scan_type(::typeof(cumsum), T::Type) = _sum_type(T)
 _scan_type(::typeof(cumprod), T::Type) = _prod_type(T)
 
-# A scan's `dims` is one positive integer; a tuple is a TypeError in Base.
-function _known_dim(v::ValueInfo)
-    dims = _known_dims(v)
-    dims !== nothing && known_value(v).value isa Int ? only(dims) : nothing
-end
-
 # A scan keeps its operand's axes along every `dims`, including one beyond the
 # rank (a copy). Only a vector may omit `dims`; Base requires it otherwise. A
 # row vector stays a row of the same kind, since LinearAlgebra re-wraps
@@ -808,17 +793,15 @@ function _infer_call(f::Union{typeof(cumsum),typeof(cumprod)}, args::Vector{Valu
                      kwargs::Vector{Pair{Symbol,ValueInfo}})
     length(args) == 1 || return _unknown("only the single-argument cumsum/cumprod is covered")
     a = args[1]
-    (_array(a) || _is_scalar(a)) && _machine(element_type(a)) ||
-        return _unknown("cumsum/cumprod require standard machine-real operands")
+    _machine_operand(a) || return _unknown("cumsum/cumprod require standard machine-real operands")
     S = _scan_type(f, element_type(a))
     if isempty(kwargs)
         _is_scalar(a) && return _supported(ValueInfo(Array{S,0}, S, (), UnknownValue(), :unknown))
         _vector(a) || return _unknown("cumsum/cumprod of a row vector or an array of rank ≥ 2 require dims")
     else
-        _array(a) && length(kwargs) == 1 && first(kwargs[1]) === :dims ||
-            return _unknown("only the dims keyword on an array is covered")
-        _known_dim(last(kwargs[1])) === nothing &&
-            return _unknown("dims must be a known positive integer")
+        # Unlike a reduction's, a scan's `dims` tuple is a TypeError in Base.
+        _known_dims(a, kwargs) isa Int ||
+            return _unknown("the only covered keyword is an array's dims, a known positive integer")
     end
     _row(a) && return _supported(_row_result(a.family, S, value_axes(a)[2]))
     _supported(_array_result(S, value_axes(a); container_type=_similar_container(a, S, value_rank(a))))
