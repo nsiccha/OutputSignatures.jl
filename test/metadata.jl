@@ -239,7 +239,4 @@ end
     @test infer_call(sum, ValueInfo[ValueInfo()]).status == :unknown
     @test infer_call(sum, ValueInfo[vector_info(Real, 3)]).status == :unknown
     @test infer_call(broadcast, ValueInfo[value_info(+), v, v]).status == :unknown
-    # Both APIs remain callable; metadata never uses the legacy promote_op path.
-    @test output_signature(sum, Int8[1,2]).eltype == Int
-    @test broadcast_signature(+, [1.], [2.]).size == (1,)
 end

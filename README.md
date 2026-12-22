@@ -1,18 +1,13 @@
 # OutputSignatures.jl
 
-Describe a function's **output from numerical metadata without executing it**.
-The metadata API works even when intermediate values do not exist yet. The
-allocation API is the size/allocate twin of
-[MutatingFunctions.jl](https://github.com/nsiccha/MutatingFunctions.jl) (which
-*fills* a preallocated buffer): this one tells you how to *make* it.
+Describe a function's **output from numerical metadata without executing it**,
+even when its operands do not exist yet.
 
 ```julia
-infer_call(f, operands::Vector{ValueInfo}) # -> CallInfo, metadata only
-output_signature(f, x, args...)   # -> (; size, eltype), no pilot run
-alloc_output(f, x, args...)       # -> similar(x, eltype, size)
+infer_call(f, operands::Vector{ValueInfo}) # -> CallInfo
 ```
 
-## Metadata queries (v0.1.9)
+## Metadata queries
 
 Every positional operand and keyword value uses a nonparametric `ValueInfo`.
 Dimensions, constants, and operand counts are ordinary data, not Julia type
@@ -119,8 +114,17 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `infer_call`. Explicit `(A * r) * x` needs two calls and produces a
   vector when the dimensions agree;
 - undotted array `+`/`-` and array `/` scalar;
-- `sum`, `minimum`, `maximum`, and with the Statistics extension
-  `mean`/`std`/`var`, fully or over known `dims`;
+- `sum`, `prod`, `minimum`, `maximum`, the `Bool` reductions `count`, `any`
+  and `all`, and with the Statistics extension `mean`, `median`, `std` and
+  `var`, fully or over known `dims` (`median` needs dimensions that exist);
+- `identity`, `copy`, `reverse`, `sort` and `diff`, the last three also along
+  a known `dims`. A copied or reversed row vector stays a row;
+- `vec` and `permutedims`. Reshaping a view or wrapper keeps the element type
+  and axes but is `:unknown`, because the lazy result is not standard storage;
+- with the LinearAlgebra extension `dot` of two vectors, `norm` and `diag`,
+  and with Statistics `quantile(v, p)` for one or a vector of probabilities.
+  Its element type depends on both arguments: `quantile(Float32[0, 1], 0.25)`
+  is a `Float64`, and a `Float32` probability keeps `Float32`;
 - `cumsum`/`cumprod`, which keep their operand's axes: a vector with or
   without `dims`, and any standard array or row vector over a known integer
   `dims` (a row vector stays a row). Julia iterates a scalar operand into a
@@ -133,10 +137,10 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `Any`. Scalar parts must be machine-real.
 
 Arithmetic rules account for Boolean results, integer-power typing,
-`sum`/`cumsum`/`cumprod` widening and LinearAlgebra's product element type.
+`sum`/`prod`/`cumsum`/`cumprod` widening and LinearAlgebra's product element type.
 Boolean scalar scaling allows both ordinary arrays and `BitArray`s, while
 keeping exact element, shape and array-family facts.
-Floating functions (and `mean`/`std`/`var`) return `Float64` for machine
+Floating functions (and `mean`/`median`/`std`/`var`/`norm`) return `Float64` for machine
 integers and `Bool` and keep `Float16/32/64`; `abs`, `minimum` and `maximum`
 keep the element type, and a `Bool` `minimum`/`maximum` over `dims` of a
 `BitArray` (or a view of one) stays a `BitArray`. `logaddexp` returns the
@@ -172,121 +176,15 @@ unknown.
 Rules assume the documented Base methods have not been redefined. Known mutable
 constants and boundary shapes must remain valid for the analysis using them.
 
-## Allocation API
-
-`broadcast` can preallocate its output because the **shape is fixed by the input
-axes** and only the **eltype** needs inference (`promote_op`). A reduction /
-reshaping kernel is harder: its output **shape** is runtime data (e.g.
-`quantile(v, p)` -> `length(p)` values, independent of `length(v)`), and **shape
-is not recoverable from types**. That is exactly why `Base.mapslices` runs `f` on
-the first slice (a *pilot*) to size + type its output — and is
-[type-unstable](https://github.com/JuliaLang/julia/issues/26232) as a result.
-
-`OutputSignatures` avoids the pilot by **declaring** the output signature:
-
-- **size** — runtime data, declared per supported call shape.
-- **eltype** — declared per supported call shape, or computed from the operand
-  types by a rule that explicitly chooses inference.
-
-There is **no input-preserving default**. An unsupported `output_size`,
-`output_eltype`, `output_signature`, or `alloc_output` call raises an
-`ArgumentError` instead of reporting invented facts or allocating from them.
-For example, `output_signature(x -> length(x), v)` is unsupported even though
-that function can be run: no rule has established its scalar result. A caller
-analyzing arbitrary Julia calls must retain unknown information or ordinary
-runtime behavior rather than treating an unsupported call as shape preserving.
-
-```julia
-using OutputSignatures, Statistics
-output_size(quantile, size(v), p)   # (length(p),)  — no pilot, no length(v) dependence
-alloc_output(quantile, v, p)        # Vector{Float64}(undef, length(p))
-```
-
-Opt in for a function by adding **both** `output_size` and `output_eltype`
-methods for its supported argument forms. Common cases ship declared — Base
-reductions (`sum`/`prod`/`maximum`/…) and transforms
-(`diff`/`vec`/`permutedims`), explicitly preserving operations
-(`identity`/`copy`/`reverse`/`sort`), scans (`cumsum`/`cumprod`, including
-integer widening), and `getindex` (scalar and array indices, except Boolean
-masks). Cartesian `A[i, group]` / `A[:, cols]` with 2+ indices follow Base's
-result shape for ordinary matrices. The `Statistics` (`quantile`/`mean`/…) and `LinearAlgebra`
-(`*`/`dot`/`norm`/`diag`) extensions provide additional rules.
-
-Matrix products, `dot`, `mean`, `median`, `var`, `std` and `norm` declare the
-type Julia returns, which need not be the promoted or floating input type: the
-mean of rationals is rational, and a product of two lengths is an area. For an
-abstract element type the declaration is a bound, possibly `Any`.
-
-Quantile element types account for both the data and probability types:
-`quantile(Float32[0, 1], 0.25)` returns `Float64`, while a `Float32`
-probability keeps `Float32`. Integer probabilities can give integer results.
-Use `output_signature(quantile, v, p)` or `alloc_output(quantile, v, p)` for
-custom containers or types outside Base machine reals. Inference uses the
-actual types of both arguments. Even with `Float32` elements, a custom data
-or probability vector can select a method that returns `Float64`. The inferred
-element type may be a wider bound. The type-only query
-`output_eltype(quantile, T, p)` describes the standard Statistics method
-for machine reals and raises `ArgumentError` for other element types.
-No query evaluates quantiles or scans either input.
-
-An adjoint or transpose of a vector has the same size as a one-row matrix.
-The size-only rules describe the ordinary matrix. Pass the row itself to
-`output_signature` or `alloc_output` to preserve its dispatch.
-
-```julia
-using LinearAlgebra, OutputSignatures
-r, x, Icols = adjoint([2., 3., 4.]), [1., 2., 3.], [3 1]
-output_signature(*, r, x).size                    # ()
-output_signature(*, Matrix(r), x).size            # (1,)
-output_signature(getindex, r, :, Icols).size      # (2, 1)
-output_signature(getindex, Matrix(r), :, Icols).size  # (1, 1, 2)
-```
-
-For standard machine-real vectors, `r * x` is scalar and its buffer is
-zero-dimensional. For `r[:, j]`, a signed integer vector gives
-`(1, length(j))` and an `Int` matrix gives `reverse(size(j))`. Other signed
-index arrays lack a portable shape across supported Julia versions.
-The allocation query raises `ArgumentError` for those cases.
-
-A Boolean mask has a value-dependent output length. The current allocation
-query refuses it instead of scanning the mask during signature analysis.
-
-Every declared method follows one contract — **the first arg is the input SIZE,
-the rest are the function's ACTUAL args**: `output_size(getindex, size(A), i, idx)`,
-`output_size(*, size(L), z)` (the whole `z` matrix, not `size(z)`). Pass a size where
-an arg belongs and the call is unsupported or fails; no fallback repairs it.
-`output_signature`/`alloc_output` take the arrays directly and thread the sizing
-for supported operations. This first-input-size convention is specific to the
-allocation API; use `infer_call` for unavailable intermediate operands.
-
-`broadcast(f, args...)` is **function-first** (the elementwise `f` comes before
-the data), so it can't use the `x`-first `output_size` contract. It gets a
-dedicated, parallel API instead:
-
-```julia
-broadcast_size(args...)          # combined broadcast axes of the data args, as lengths
-broadcast_eltype(f, args...)     # via Base's own combine_eltypes
-broadcast_signature(f, args...)  # -> (; size, eltype)
-alloc_broadcast(f, args...)      # similar(Base.broadcasted(f, args...), …)
-```
-
-The allocation functions keep their explicit unsupported-call errors
-and opt-in inference behavior. `infer_call` never
-delegates to them. This bridge belongs to OutputSignatures and remains for its
-existing allocation consumers until those consumers migrate. It does not
-restrict the metadata representation or make unknown facts allocatable.
-
 ## Compiler migration plan
 
-The allocation API preallocates from an actual first input. It cannot propagate
-signatures through a graph whose intermediate arrays do not exist yet.
-ReactiveKernels (RK) and ReactiveKernelsPPL (RKPPL) need a separate, uniform
-metadata query. The bounded foundation above is implemented in `v0.1.1`;
-[CHANGELOG.md](CHANGELOG.md) lists the rules each later version adds for
-RKPPL's declaration shape inference. The following remains the broader target and incremental migration scope; tuple components
+ReactiveKernels (RK) and ReactiveKernelsPPL (RKPPL) propagate signatures
+through graphs whose intermediate arrays do not exist yet.
+[CHANGELOG.md](CHANGELOG.md) lists the rules each version adds. The following
+remains the broader target and incremental migration scope; tuple components
 and arithmetic between dimension names are not implemented yet.
 
-**Rules for the new query:**
+**Rules for the query:**
 
 1. Describe every positional argument and keyword value with the same
    nonparametric value descriptor. A callable passed as an argument is a value
@@ -325,11 +223,6 @@ numeric length nor a scalar rank establishes observation alignment.
 
 **Incremental delivery:**
 
-0. **Guidance and safety now:** reject undeclared signatures in the current
-   allocation API, declare supported preserving rules explicitly, compare
-   them with Julia results, and inventory the numerical facts consumed by the
-   first compiler slice. The rejection is interim protection, not the final
-   behavior for arbitrary valid Julia calls.
 1. **Minimal OS foundation (implemented):** one metadata-only calling convention for all
    positional and keyword arguments. Start with a nonparametric descriptor
    containing a Julia type bound, partial rank/axes and an explicit known-value
@@ -353,9 +246,7 @@ numeric length nor a scalar rank establishes observation alignment.
    `dims`, lazy wrappers, structured returns, joins and value-dependent
    operations as justified by consumers. Each batch removes a named
    duplicate rule or fixes a demonstrated gap; unknown lengths stay unknown
-   until a runtime computation or explicit constant proves them. Retire the
-   first-input-size allocation convention once consumers have migrated;
-   preserving it is not a constraint on the replacement.
+   until a runtime computation or explicit constant proves them.
 
 Phases 1 and 2 form the first implementation scope. The first slice is
 intentionally bounded: no universal Julia tracer, full RKPPL rewrite, RK
