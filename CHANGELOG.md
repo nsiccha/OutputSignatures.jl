@@ -2,16 +2,15 @@
 
 All notable changes to OutputSignatures.jl are documented here, newest first.
 
-Every landing that adds or changes public API (an export, a keyword, a method,
-or documented behaviour a dependant can rely on, such as a new `infer_call`
-rule) bumps the patch digit in `Project.toml` and adds its entry under a new
-heading at the top of this file. An entry that breaks something a dependant
-relies on says **Breaking:** and what to change. The minor digit, the breaking
-one in [semantic versioning](https://semver.org/) before 1.0, has not moved
-yet. A package that relies on a rule states the version that added it as its
-floor, for example `[compat] OutputSignatures = "0.1.6"`. An environment that
-pins an older OutputSignatures commit is then refused when it resolves,
-instead of getting `:unknown` facts at run time.
+Each public API change gets a new version in `Project.toml` and an entry
+at the top of this file. Compatible changes, such as a new `infer_call`
+rule, bump the patch version. Mark breaking changes with **Breaking:**
+and explain how to migrate. Removing the allocation functions in 0.2.0
+changed the minor version.
+
+Set the minimum version your package needs in `[compat]`. For example,
+`OutputSignatures = "0.1.6"` admits later 0.1 releases but excludes 0.2.
+Use `"0.1.6, 0.2"` if both lines work, or `"0.2"` if you require 0.2.0.
 
 ## 0.2.0
 
@@ -21,9 +20,10 @@ instead of getting `:unknown` facts at run time.
 `inferred_eltype`. `infer_call` covers the same functions for standard arrays
 of machine reals.
 
-Two abilities have no replacement here. Nothing returns a buffer: allocate
-with `similar` from a `:supported` result. Other element types, such as
-rationals or units, are `:unknown` instead of using Julia's inference.
+For an array result, use the [buffer example](README.md#allocating-a-buffer)
+to check that the axes are known before allocating. The package no longer
+allocates buffers or asks Julia's compiler to infer results for other
+element types such as rationals or units.
 
 ## 0.1.12
 
