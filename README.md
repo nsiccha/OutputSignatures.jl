@@ -100,12 +100,13 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
   `ifelse` with a `Bool` condition and scalar branches, and their broadcasts
   (a `Bool` broadcast over arrays is a `BitArray`);
 - Julia's `Base.literal_pow` for a known `^` and integer `Val` exponent;
-- indexing: one linear index or one index per axis, each a machine integer,
-  `:` (`known_info(:)`), or a standard integer array (Boolean masks keep
-  rank with an unknown length). A row gathered with a non-`Int` signed vector
-  keeps element and shape bounds but returns `:unknown`: its row versus
-  matrix family differs across Julia versions. Higher-rank signed row gathers
-  also leave the result rank unknown;
+- indexing: one linear index or one index per axis. Use `:` (`known_info(:)`),
+  a non-Boolean machine integer or standard array of such integers, or a
+  Boolean vector mask. A mask leaves the selected length unknown. For a row
+  `r` and a signed integer vector `j` with element type other than `Int`,
+  `r[:, j]` keeps element and shape bounds but returns `:unknown` because
+  Julia versions differ on whether it stays a row. A higher-rank signed
+  index array also leaves the result rank unknown;
 - `length`, `adjoint`, `transpose`;
 - `*` for scalar × array, matrix–vector, matrix–matrix, row-vector products
   (dot, row × matrix, outer products) and chains of these. For an ordinary
@@ -117,10 +118,12 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
 - `sum`, `prod`, `minimum`, `maximum`, the `Bool` reductions `count`, `any`
   and `all`, and with the Statistics extension `mean`, `median`, `std` and
   `var`, fully or over known `dims` (`median` needs dimensions that exist);
-- `identity`, `copy`, `reverse`, `sort` and `diff`, the last three also along
-  a known `dims`. A copied or reversed row vector stays a row;
-- `vec` and `permutedims`. Reshaping a view or wrapper keeps the element type
-  and axes but is `:unknown`, because the lazy result is not standard storage;
+- `identity`, `copy`, `reverse`, `sort` and `diff`. A copied or reversed row
+  vector stays a row. Above rank one, `sort` and `diff` require one known
+  dimension. For a vector, omit `dims` on `sort`;
+- `vec` and `permutedims`. `vec` preserves a vector and unwraps a row.
+  When a view or wrapper needs a lazy reshape, the result keeps its element
+  type and axes but has status `:unknown`;
 - with the LinearAlgebra extension `dot` of two vectors, `norm` and `diag`,
   and with Statistics `quantile(v, p)` for one or a vector of probabilities.
   Its element type depends on both arguments: `quantile(Float32[0, 1], 0.25)`
@@ -154,7 +157,7 @@ with branches of different types the condition's value picks the result's
 type: the result is `:unknown` with `scalar_info(Union{A,B})`, and its
 broadcast over arrays keeps the axes with element type bound `typejoin(A, B)`,
 because Base widens that result from its values (`ifelse.([true, false], 1,
-2.0)` is a `Vector{Real}`). `broadcast(f, v', 1)` returns a row vector
+2.0)` is a `Vector{Real}`). `broadcast(+, v', 1)` returns a row vector
 whereas `v' .+ 1` returns a `Matrix`, so a broadcast over row vectors and
 scalars only keeps partial facts.
 Literal powers retain Julia's special semantics: `Int8[2] .^ -1` produces
@@ -163,99 +166,67 @@ former with `infer_call(broadcast, ValueInfo[known_info(Base.literal_pow),
 known_info(^), vector_info(Int8, 1), known_info(Val(-1))])`. A scalar literal
 power uses `infer_call(Base.literal_pow, ValueInfo[known_info(^),
 scalar_info(Int8), known_info(Val(-1))])`. The exponent is an explicitly supplied
-Julia value, never an exponent parameter on an OS descriptor or traversal.
-Boolean masks retain vector rank but unknown length without inspecting values.
+Julia value, never an exponent parameter on a descriptor or traversal.
 Custom helpers are never run, even inside broadcast; broadcast can retain axes
 while its element result remains unknown. No Julia compiler inference is used.
 
 Keywords have the same descriptor convention,
-`kwargs=Pair{Symbol,ValueInfo}[:dims => known_info(1)]`. The reductions and
-scans above accept a known `dims`; other keywords, structured returns,
-arithmetic between dimension names (`n + p`), and general control flow return
-unknown.
+`kwargs=Pair{Symbol,ValueInfo}[:dims => known_info(1)]`. The reductions listed
+with `dims` accept a known positive `Int` or tuple of them. Scans take one
+positive `Int`. For `reverse`, `sort` and `diff`, a supplied `dims` must name
+one existing dimension. Other keywords, structured returns, arithmetic
+between dimension names (`n + p`) and general control flow return unknown.
 Rules assume the documented Base methods have not been redefined. Known mutable
 constants and boundary shapes must remain valid for the analysis using them.
 
+## Allocating a buffer
+
+Since 0.2.0, callers that used `output_signature` or `alloc_output` can
+query `infer_call` and allocate their own storage. This example prepares
+a buffer for a sorted vector without running the sort.
+
+```julia
+using OutputSignatures
+
+x = [3.0, 1.0, 2.0]
+result = infer_call(sort, ValueInfo[value_info(x)])
+v = result.value
+buffer = if result.status === :supported && type_bound(v) <: AbstractVector &&
+            value_length(v) !== nothing
+    similar(x, element_type(v), value_axes(v))
+end
+```
+
+The guard leaves `buffer` as `nothing` when the required facts are missing.
+A supported vector can still have an unknown length. A scalar has length
+one but needs no array buffer. Check the destination requirements of the
+operation that will fill the buffer.
+
 ## Compiler migration plan
 
-ReactiveKernels (RK) and ReactiveKernelsPPL (RKPPL) propagate signatures
-through graphs whose intermediate arrays do not exist yet.
-[CHANGELOG.md](CHANGELOG.md) lists the rules each version adds. The following
-remains the broader target and incremental migration scope; tuple components
-and arithmetic between dimension names are not implemented yet.
+ReactiveKernels (RK) uses `infer_call` for numerical facts while traversing
+expressions. It handles dependencies, effects, aliasing, runtime guards and
+code generation. ReactiveKernelsPPL (RKPPL) already carries a `ValueInfo`
+in each `_PointwiseValue` and tracks dependence on sampled values separately.
+It interprets distributions and observation axes. In the first example,
+`b[group]` has the axes of `group`, but equal lengths alone cannot establish
+which observations two vectors refer to.
 
-**Rules for the query:**
+Extend this integration one operation at a time.
 
-1. Describe every positional argument and keyword value with the same
-   nonparametric value descriptor. A callable passed as an argument is a value
-   too. No rule receives one operand's size and another operand's live array.
-2. Keep Julia value type, array element type, rank and individual axes,
-   tuple/named-tuple components, tagged known constants, and simple symbolic
-   dimension relationships as separate facts. Unknown rank is not scalar;
-   unknown length is not a guessed input length. Facts must hold for every
-   successful call consistent with the inputs.
-3. Missing rules return unknown or partial facts. An optimization or
-   allocation requiring an unknown fact retains the runtime operation or
-   refuses that optimization. A query never executes the numerical call,
-   samples parameters, scans model data, or assumes purity or absence of
-   effects. Known constants are explicit; an exemplar's contents do not
-   silently become constants.
-4. OutputSignatures owns numerical transfer rules and the shared meaning of
-   unknown facts. RK owns graph traversal, dependencies, effects, aliasing,
-   guards and code generation. RKPPL owns distributions and observation-axis
-   meaning; equal numeric lengths alone do not imply the same observation
-   axis.
-5. Keep descriptors, keywords and dimension expressions as ordinary cold
-   data. Array lengths, constants, argument counts and whole expression trees
-   must not enter their Julia type parameters. Specialize the executable at
-   the final RK compilation boundary, and measure preparation cost rather
-   than assuming the representation made it cheap.
-
-For the first chain, the shared numerical facts are concrete: `alpha` and
-`beta` are scalars; `x`, `b` and `group` are vectors whose lengths may be
-symbolic; `b[group]` is a vector indexed by `group`; the broadcast result is
-a vector only when its axes are compatible; `sum` reduces that vector to a
-scalar with the rule's justified result type. The current duplicate to
-replace is the **rank/length** part of RKPPL's `_PointwiseValue` propagation
-in `packages/ReactiveKernelsPPL/src/generator.jl`. Its sampled-value
-dependence has a different purpose and remains with RKPPL. Neither a matching
-numeric length nor a scalar rank establishes observation alignment.
-
-**Incremental delivery:**
-
-1. **Minimal OS foundation (implemented):** one metadata-only calling convention for all
-   positional and keyword arguments. Start with a nonparametric descriptor
-   containing a Julia type bound, partial rank/axes and an explicit known-value
-   tag. Unknown is a first-class fact. Implement only the rules needed by the
-   first consumer path: ordinary numerical scalars and one-based dense
-   vectors, scalar arithmetic, scalar/vector integer indexing, pointwise
-   broadcast arithmetic, and an ordinary sum reduction. All operands,
-   including unavailable intermediates, use descriptors. A missing rule
-   stays unknown rather than rejecting an otherwise valid program.
-2. **One RK/RKPPL path:** propagate the shared facts over one RK graph such
-   as `sum(alpha .+ beta .* x .+ b[group])`, then use the same numerical facts
-   in one RKPPL predictor. Replace the rank/length portion of RKPPL's
-   `_PointwiseValue` analysis on this path; retain sampled-value dependence
-   and observation alignment as separate PPL facts. Check values and ordinary
-   Enzyme gradients, then measure graph construction, preparation, first
-   primal and first gradient across expression counts and data lengths.
-   Compare baseline and candidate in the same environment, including
-   generated-code size and specialization evidence. A longer observation
-   vector must not unroll into a larger emitted program.
-3. **Expand operation by operation:** add matrix products, reductions with
-   `dims`, lazy wrappers, structured returns, joins and value-dependent
-   operations as justified by consumers. Each batch removes a named
-   duplicate rule or fixes a demonstrated gap; unknown lengths stay unknown
-   until a runtime computation or explicit constant proves them.
-
-Phases 1 and 2 form the first implementation scope. The first slice is
-intentionally bounded: no universal Julia tracer, full RKPPL rewrite, RK
-planner replacement, general buffer-reuse engine, or execution of a helper
-merely to discover its shape. A helper with an opaque body can have a declared
-boundary signature or remain partial; inspecting its internals for fusion is
-separate work. New compiler code should not add a PPL-only numerical rule for
-an operation that belongs in the shared layer, and a migrated rule should
-replace its old numerical copy in the same slice.
+1. Identify a missing numerical fact or a duplicated rule. Add the rule
+   here and remove any corresponding numerical copy in the consumer as
+   part of the migration. Check the [changelog](CHANGELOG.md) against the
+   version the consumer resolves.
+2. Keep unknown facts explicit. An opaque helper can have a declared
+   signature or remain partial. Never run it to discover its shape.
+   Keep lengths, constants, argument counts and expression trees out of
+   descriptor type parameters. Specialize at the final RK compilation step.
+3. Check values and Enzyme gradients on the affected consumer path. In
+   the same environment, compare graph construction, preparation, first
+   evaluation and first gradient across expression counts and data lengths.
+   Check specialization and generated code size. A longer observation
+   vector should not unroll into a larger program.
 
 ## License
 
