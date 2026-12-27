@@ -71,15 +71,43 @@ axis_holds(::Nothing, n, b) = true
 
 # A supported descriptor is exact: element type, axes, rank, Julia type bound
 # and the container family that later rules rely on (row vector or array).
+# Both kinds of case below, and any test that calls Julia itself, use this.
 function facts_hold(info::ValueInfo, x, b; exact::Bool, family::Bool=exact)
     x isa type_bound(info) || return false
     E = x isa AbstractArray ? eltype(x) : typeof(x)
     (exact ? E == element_type(info) : E <: element_type(info)) || return false
     axs = value_axes(info)
     axs === nothing && return true
-    length(axs) == ndims(x) || return false
+    value_rank(info) == ndims(x) || return false
     all(axis_holds(a, n, b) for (a, n) in zip(axs, size(x))) || return false
+    n = value_length(info)
+    n === nothing || n == length(x) || return false
     !family || value_info(x).family === info.family
+end
+function test_facts(what, info::ValueInfo, x, b=Dict{Symbol,Int}(); kwargs...)
+    ok = facts_hold(info, x, b; kwargs...)
+    ok || println("FACTS FAIL: ", what(), " => ", typeof(x), " ", axes(x), " claimed ", type_bound(info), " ", value_axes(info), " ", info.family, " ", b)
+    @test ok
+end
+
+# A concrete argument as a query sees it: numbers and arrays by type and axes
+# alone, anything else (a callable, `:`, a `Val`) as a constant.
+describe(x::Union{Number,AbstractArray}) = value_info(x)
+describe(x) = known_info(x)
+
+# Compare the query for one concrete call with the value Julia returns, and
+# return both. `exact_type` also requires the bound to be the value's own type.
+function check_call(@nospecialize(f), @nospecialize(xs...); status::Symbol=:supported,
+                    family::Bool=status === :supported, exact_type::Bool=false, kwargs...)
+    result = infer_call(f, ValueInfo[describe(x) for x in xs];
+                        kwargs=Pair{Symbol,ValueInfo}[k => known_info(v) for (k, v) in kwargs])
+    y = f(xs...; kwargs...)
+    @test result.status === status
+    test_facts(() -> "$f$(map(typeof, xs)) $(NamedTuple(kwargs))", result.value, y; exact=status === :supported, family)
+    # Every length is known here, so a supported result must know its axes too.
+    status === :supported && @test value_axes(result.value) == axes(y)
+    exact_type && @test type_bound(result.value) === typeof(y)
+    result, y
 end
 
 bindings(names) = isempty(names) ? [Dict{Symbol,Int}()] :
@@ -111,9 +139,7 @@ function check_case(c::Call; status=:supported, family::Bool=status === :support
         successes += 1
         @test status !== :incompatible
         status === :incompatible && break
-        ok = facts_hold(result.value, x, b; exact=status === :supported, family)
-        ok || println("FACTS FAIL: ", show_case(c), " => ", typeof(x), " ", axes(x), " claimed ", type_bound(result.value), " ", value_axes(result.value), " ", result.value.family, " ", b)
-        @test ok
+        test_facts(() -> show_case(c), result.value, x, b; exact=status === :supported, family)
     end
     # A rule that never meets a successful call would prove nothing.
     status === :incompatible ? @test(successes == 0) : @test(successes > 0)

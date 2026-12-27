@@ -14,10 +14,10 @@ _reduction_type(::_Summary, T::Type) = _floating(T)
 _infer_call(f::_Moment, args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}}) =
     _reduction_call(f, args, kwargs)
 # median works on slices, so unlike a sum it has no result along a dimension
-# the array lacks.
+# the array lacks, or over no dimension at all (`dims=()`).
 function _infer_call(f::typeof(Statistics.median), args::Vector{ValueInfo}, kwargs::Vector{Pair{Symbol,ValueInfo}})
     dims = isempty(args) ? nothing : _known_dims(args[1], kwargs)
-    dims !== nothing && any(d -> d > value_rank(args[1]), dims) &&
+    dims !== nothing && (isempty(dims) || any(>(value_rank(args[1])), dims)) &&
         return _unknown("median requires existing dims")
     _reduction_call(f, args, kwargs)
 end

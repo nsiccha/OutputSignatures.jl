@@ -302,8 +302,8 @@ function _concatenated_axis(axs)
     Base.OneTo(n)
 end
 
-# The single axis of `A[:]` (linear order). Known lengths multiply; a known
-# zero empties it; one named axis among singletons keeps its name.
+# The single axis of `A[:]` and `vec(A)` (linear order). Known lengths multiply;
+# a known zero empties it; one named axis among singletons keeps its name.
 function _linear_axis(axs)
     n = 1
     rest = Any[]
@@ -881,20 +881,12 @@ function _reshaped(a::ValueInfo, axs::Tuple)
     _unknown("reshaping a view or wrapper gives no standard storage",
              ValueInfo(type_bound=AbstractArray{T,N}, element_type=T, axes=axs))
 end
-# The axis of all elements in order: known lengths multiply, and a single
-# axis among singletons keeps its name.
-function _linear_axis(a::ValueInfo)
-    n = value_length(a)
-    n === nothing || return Base.OneTo(n)
-    axs = filter(ax -> axis_length(ax) != 1, value_axes(a))
-    length(axs) == 1 ? only(axs) : nothing
-end
 function _infer_call(::typeof(vec), args::Vector{ValueInfo})
     a = _only_array(args)
     a === nothing && return _unknown("vec covers one standard machine-real array")
     _vector(a) && return _supported(a)
     _row(a) && return _infer_call(transpose, args)
-    _reshaped(a, (_linear_axis(a),))
+    _reshaped(a, (_linear_axis(value_axes(a)),))
 end
 function _infer_call(::typeof(permutedims), args::Vector{ValueInfo})
     a = isempty(args) ? nothing : _only_array(args[1:1])

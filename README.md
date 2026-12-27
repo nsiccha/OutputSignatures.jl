@@ -117,7 +117,7 @@ Rules cover Base machine integers (including `Bool`) and `Float16/32/64`:
 - undotted array `+`/`-` and array `/` scalar;
 - `sum`, `prod`, `minimum`, `maximum`, the `Bool` reductions `count`, `any`
   and `all`, and with the Statistics extension `mean`, `median`, `std` and
-  `var`, fully or over known `dims` (`median` needs dimensions that exist);
+  `var`, fully or over known `dims` (`median` needs at least one, all existing);
 - `identity`, `copy`, `reverse`, `sort` and `diff`. A copied or reversed row
   vector stays a row. Above rank one, `sort` and `diff` require one known
   dimension. For a vector, omit `dims` on `sort`;

@@ -215,11 +215,8 @@ machine(c::Call) = Call(c.f, map(machine, c.args), c.kwargs)
     for v in (Any[1, 2.0], BigFloat[1, 2], [[1.0], [2.0]]),
         (f, g) in ((adjoint, adjoint), (transpose, transpose), (adjoint, transpose))
         for xs in ((f(v), 1.0), (f(v), g(v)), (1, f(v), true), (f(v), fill(1.0, 1, 2)))
-            r = infer_call(hcat, ValueInfo[value_info(x) for x in xs])
-            y = hcat(xs...)
-            @test r.status === :unknown
-            @test y isa type_bound(r.value) && eltype(y) <: element_type(r.value)
-            @test value_axes(r.value) == axes(y) && value_info(y).family === r.value.family
+            r, y = check_call(hcat, xs...; status=:unknown, family=true)
+            @test value_axes(r.value) == axes(y)
         end
     end
     # A scalar of another Number type may bring its own methods, and an
@@ -326,17 +323,12 @@ const UNARY_FUNCTIONS = (exp, expm1, log, log10, log1p, sqrt, abs, tanh)
 @testset "unary scalar functions and reductions: element types match Julia" begin
     for T in MACHINE_TYPES
         for f in UNARY_FUNCTIONS
-            r = infer_call(f, ValueInfo[value_info(one(T))])
-            @test r.status === :supported && type_bound(r.value) === typeof(f(one(T)))
-            b = infer_call(broadcast, ValueInfo[known_info(f), value_info([one(T)])])
-            @test b.status === :supported && type_bound(b.value) === typeof(f.([one(T)]))
+            check_call(f, one(T); exact_type=true)
+            check_call(broadcast, f, [one(T)]; exact_type=true)
         end
         for f in (mean, std, var, minimum, maximum), x in (fill(one(T), 3), fill(one(T), 2, 2))
-            r = infer_call(f, ValueInfo[value_info(x)])
-            @test r.status === :supported && type_bound(r.value) === typeof(f(x))
-            d = infer_call(f, ValueInfo[value_info(x)]; kwargs=[:dims => known_info(1)])
-            @test d.status === :supported && type_bound(d.value) === typeof(f(x; dims=1))
-            @test value_axes(d.value) == axes(f(x; dims=1))
+            check_call(f, x; exact_type=true)
+            check_call(f, x; dims=1, exact_type=true)
         end
     end
     for T in SHAPE_TYPES, f in UNARY_FUNCTIONS
@@ -351,15 +343,11 @@ end
 
 @testset "LogExpFunctions extension: logaddexp and logistic" begin
     for T in MACHINE_TYPES
-        r = infer_call(logistic, ValueInfo[value_info(one(T))])
-        @test r.status === :supported && type_bound(r.value) === typeof(logistic(one(T)))
-        b = infer_call(broadcast, ValueInfo[known_info(logistic), value_info([one(T)])])
-        @test b.status === :supported && type_bound(b.value) === typeof(logistic.([one(T)]))
+        check_call(logistic, one(T); exact_type=true)
+        check_call(broadcast, logistic, [one(T)]; exact_type=true)
         for S in MACHINE_TYPES
-            r = infer_call(logaddexp, ValueInfo[value_info(one(T)), value_info(one(S))])
-            @test r.status === :supported && type_bound(r.value) === typeof(logaddexp(one(T), one(S)))
-            b = infer_call(broadcast, ValueInfo[known_info(logaddexp), value_info([one(T)]), value_info(one(S))])
-            @test b.status === :supported && type_bound(b.value) === typeof(logaddexp.([one(T)], one(S)))
+            check_call(logaddexp, one(T), one(S); exact_type=true)
+            check_call(broadcast, logaddexp, [one(T)], one(S); exact_type=true)
         end
     end
     for T in SHAPE_TYPES, S in (Bool, Int8, Float64)
@@ -380,16 +368,12 @@ const COMPARISONS = (<, <=, >, >=, ==, !=)
 @testset "comparisons and ifelse: element types match Julia" begin
     for T in MACHINE_TYPES, S in MACHINE_TYPES
         for f in COMPARISONS
-            r = infer_call(f, ValueInfo[value_info(one(T)), value_info(zero(S))])
-            @test r.status === :supported && type_bound(r.value) === typeof(f(one(T), zero(S)))
+            check_call(f, one(T), zero(S); exact_type=true)
         end
         # ifelse returns a branch itself, so only equal branch types are exact.
         for c in (true, false)
-            r = infer_call(ifelse, ValueInfo[value_info(c), value_info(one(T)), value_info(zero(S))])
-            y = ifelse(c, one(T), zero(S))
-            @test r.status === (T === S ? :supported : :unknown)
-            @test y isa type_bound(r.value) && value_axes(r.value) == () && r.value.family === :scalar
-            T === S && @test type_bound(r.value) === T
+            r, _ = check_call(ifelse, c, one(T), zero(S); status=T === S ? :supported : :unknown, family=true, exact_type=T === S)
+            @test value_axes(r.value) == ()
         end
     end
     # Each broadcast compiles per type pair, so these use fewer types, and
@@ -397,21 +381,16 @@ const COMPARISONS = (<, <=, >, >=, ==, !=)
     types = (Bool, Int8, Int64, UInt8, Float16, Float32, Float64)
     for T in types, S in types
         for f in (<, ==)
-            br = infer_call(broadcast, ValueInfo[known_info(f), value_info([one(T), zero(T)]), value_info(zero(S))])
-            y = f.([one(T), zero(T)], zero(S))
-            @test br.status === :supported && type_bound(br.value) === typeof(y) && element_type(br.value) === eltype(y)
+            check_call(broadcast, f, [one(T), zero(T)], zero(S); exact_type=true)
         end
         # With branches of different types, Base allocates from the first
         # element's type and widens: the masks reach each container it picks.
         for mask in (Bool[], [true], [false], [true, false], [false, true], [true, true], trues(2))
             x = fill(one(T), length(mask))
             for (p, q) in ((x, zero(S)), (one(S), x), (one(T), zero(S)))
-                r = infer_call(broadcast, ValueInfo[known_info(ifelse), value_info(mask), value_info(p), value_info(q)])
-                y = ifelse.(mask, p, q)
-                @test r.status === (T === S ? :supported : :unknown)
-                @test y isa type_bound(r.value) && eltype(y) <: element_type(r.value)
-                @test value_axes(r.value) == axes(y) && value_info(y).family === r.value.family
-                T === S && @test type_bound(r.value) === typeof(y) && element_type(r.value) === eltype(y)
+                r, y = check_call(broadcast, ifelse, mask, p, q; status=T === S ? :supported : :unknown,
+                                  family=true, exact_type=T === S)
+                @test value_axes(r.value) == axes(y)
             end
         end
     end
@@ -461,30 +440,19 @@ const COMPARISONS = (<, <=, >, >=, ==, !=)
 end
 
 @testset "cumsum and cumprod element types match Julia" begin
-    types = (Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16,
-             UInt32, UInt64, UInt128, Float16, Float32, Float64)
-    for T in types, f in (cumsum, cumprod)
+    # Only a Bool result over a view stays abstract (Array or BitArray).
+    known_container(f, a) = !(a isa SubArray && f === cumprod && eltype(a) === Bool)
+    for T in MACHINE_TYPES, f in (cumsum, cumprod)
         x, M = fill(one(T), 3), fill(one(T), 2, 2)
         for a in (x, view(x, 1:2), one(T))
-            r = infer_call(f, ValueInfo[value_info(a)])
-            y = f(a)
-            @test r.status === :supported && y isa type_bound(r.value) && eltype(y) === element_type(r.value)
-            @test value_axes(r.value) == axes(y)
-            # Only a Bool result over a view stays abstract (Array or BitArray).
-            a isa SubArray && eltype(y) === Bool || @test type_bound(r.value) === typeof(y)
+            check_call(f, a; exact_type=known_container(f, a))
         end
         for (a, d) in ((M, 1), (M, 2), (x, 2), (M', 1), (x', 2), (transpose(x), 1))
-            r = infer_call(f, ValueInfo[value_info(a)]; kwargs=[:dims => known_info(d)])
-            y = f(a; dims=d)
-            @test r.status === :supported && y isa type_bound(r.value) && eltype(y) === element_type(r.value)
-            @test value_axes(r.value) == axes(y) && value_info(y).family === r.value.family
+            check_call(f, a; dims=d)
         end
     end
     for f in (cumsum, cumprod), a in (trues(3), view(trues(4), 1:3), view(fill(true, 4), 1:3))
-        r = infer_call(f, ValueInfo[value_info(a)])
-        y = f(a)
-        @test r.status === :supported && y isa type_bound(r.value) && eltype(y) === element_type(r.value)
-        a isa SubArray && eltype(y) === Bool || @test type_bound(r.value) === typeof(y)
+        check_call(f, a; exact_type=known_container(f, a))
     end
 end
 
@@ -494,24 +462,13 @@ end
         M, N, v, w = fill(one(T), 2, 3), fill(one(S), 3, 2), fill(one(S), 3), fill(one(T), 2)
         for (a, b) in ((M, v), (M, N), (w, v'), (w', M), (v', N), (fill(one(T), 3), fill(one(S), 1, 2)),
                        (one(T), N), (M, one(S)), (one(T), v'), (M', fill(one(S), 2)), (w, transpose(v)))
-            r = infer_call(*, ValueInfo[value_info(a), value_info(b)])
-            y = a * b
-            @test r.status === :supported
-            @test y isa type_bound(r.value) && eltype(y) == element_type(r.value)
-            @test value_axes(r.value) == axes(y)
-            y isa AbstractArray && @test value_info(y).family === r.value.family
+            check_call(*, a, b)
         end
-        r = infer_call(*, ValueInfo[value_info(w'), value_info(fill(one(S), 2))])
-        if T === Bool && S === Bool
-            @test r.status === :unknown && value_rank(r.value) == 0
-        else
-            @test r.status === :supported && type_bound(r.value) === typeof(w' * fill(one(S), 2))
-        end
-        d = infer_call(/, ValueInfo[value_info(M), value_info(one(S))])
-        @test type_bound(d.value) === typeof(M / one(S))
-        h = infer_call(hcat, ValueInfo[value_info(w), value_info(fill(one(S), 2, 2))])
-        @test hcat(w, fill(one(S), 2, 2)) isa type_bound(h.value) && element_type(h.value) == eltype(hcat(w, fill(one(S), 2, 2)))
-        p = infer_call(+, ValueInfo[value_info(M), value_info(fill(one(S), 2, 3))])
-        @test type_bound(p.value) === typeof(M + fill(one(S), 2, 3))
+        bools = T === S === Bool
+        r, _ = check_call(*, w', fill(one(S), 2); status=bools ? :unknown : :supported, exact_type=!bools)
+        @test value_rank(r.value) == 0
+        check_call(/, M, one(S); exact_type=true)
+        check_call(hcat, w, fill(one(S), 2, 2))
+        check_call(+, M, fill(one(S), 2, 3); exact_type=true)
     end
 end
