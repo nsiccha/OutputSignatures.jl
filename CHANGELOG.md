@@ -12,6 +12,14 @@ Set the minimum version your package needs in `[compat]`. For example,
 `OutputSignatures = "0.1.6"` admits later 0.1 releases but excludes 0.2.
 Use `"0.1.6, 0.2"` if both lines work, or `"0.2"` if you require 0.2.0.
 
+## 0.2.1
+
+- `vec` of an array with a known empty axis has length 0 even when another
+  length is unknown, as `x[:]` already did.
+- `median(x; dims=())` is `:unknown`. It was described as `:supported` with a
+  floating element type, but Julia throws for a nonempty array and returns
+  element type `Union{}` for an empty one.
+
 ## 0.2.0
 
 **Breaking:** the allocation functions are removed: `output_size`,

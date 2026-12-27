@@ -22,6 +22,9 @@ unknown(f, args...; kwargs...) = @test infer(call(f, args...; kwargs...)).status
             end
         end
         unknown(f, arr(T, 2, 2); dims=Known(0)); unknown(f, arr(T, 2, 2); dims=scalar(Int)); unknown(f, arr(T, 2), arr(T, 2))
+        # Over no dimension the others copy; median has no such method, and
+        # Julia returns eltype Union{} for an empty array.
+        f === median ? unknown(f, arr(T, 0); dims=Known(())) : check_case(call(f, arr(T, :m, :n); dims=Known(())))
         f === median ? unknown(f, scalar(T)) : check_case(call(f, scalar(T)))
     end
 end
@@ -76,8 +79,11 @@ end
         for x in (arr(T, :m, :n; container=:view), wrapped(T, :m, :n)...)
             check_case(call(vec, x); status=:unknown)
         end
-        @test value_axes(infer(call(vec, arr(T, 1, :n))).value) === (SymbolicAxis(:n),)
-        @test value_axes(infer(call(vec, arr(T, 2, 3))).value) === (Base.OneTo(6),)
+        # vec(x) and x[:] list the same elements, so they have the same axis.
+        for (x, axis) in ((arr(T, 1, :n), SymbolicAxis(:n)), (arr(T, 2, 3), Base.OneTo(6)), (arr(T, 2, :n), nothing),
+                          (arr(T, 0, :n), Base.OneTo(0)), (arr(T, Unknown(:u), :n, 0), Base.OneTo(0)))
+            @test value_axes(check_case(call(vec, x)).value) === value_axes(check_case(call(getindex, x, Known(:))).value) === (axis,)
+        end
         for x in arrays(T, :n)
             check_case(call(permutedims, x); status=x.container in (:array, :bit) ? :supported : :unknown)
         end
@@ -124,8 +130,7 @@ end
 end
 
 @testset "element types match Julia for every machine type" begin
-    exact(f, args...) = (r = infer_call(f, ValueInfo[value_info(a) for a in args]); y = f(args...);
-        @test r.status === :supported && type_bound(r.value) === typeof(y))
+    exact(f, args...) = check_call(f, args...; exact_type=true)
     for T in MACHINE_TYPES
         v, M = fill(one(T), 3), fill(one(T), 2, 2)
         foreach(f -> exact(f, v), (copy, reverse, sort, diff, vec, prod, median, norm))

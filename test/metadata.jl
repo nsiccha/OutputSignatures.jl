@@ -1,27 +1,4 @@
-using Test, OutputSignatures
-
-# Use actual Julia results as the oracle, including their container types.
-function check_metadata(f, xs...)
-    result = infer_call(f, ValueInfo[value_info(x) for x in xs])
-    actual = f(xs...)
-    @test result.status == :supported
-    @test actual isa type_bound(result.value)
-    @test eltype(actual) <: element_type(result.value)
-    @test value_axes(result.value) == axes(actual)
-    @test value_rank(result.value) == ndims(actual)
-    @test value_length(result.value) == length(actual)
-    result.value
-end
-
-function check_broadcast_metadata(f, xs...)
-    result = infer_call(broadcast, ValueInfo[known_info(f); value_info.(collect(xs))])
-    actual = broadcast(f, xs...)
-    @test result.status == :supported
-    @test actual isa type_bound(result.value)
-    @test eltype(actual) == element_type(result.value)
-    @test value_axes(result.value) == axes(actual)
-    result.value
-end
+include("shape_checks.jl")
 
 struct MetadataCustomVector <: AbstractVector{Float64}
     values::Vector{Float64}
@@ -63,17 +40,15 @@ Base.:+(::MetadataCustomNumber, ::MetadataCustomNumber) =
 end
 
 @testset "scalar rules agree with Base type semantics" begin
-    types = (Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16,
-             UInt32, UInt64, UInt128, Float16, Float32, Float64)
-    for T in types
+    for T in MACHINE_TYPES
         for f in (+, -, *, exp, sum)
-            check_metadata(f, one(T))
+            check_call(f, one(T))
         end
-        for S in types, f in (+, -, *, /, ^)
-            check_metadata(f, one(T), one(S))
+        for S in MACHINE_TYPES, f in (+, -, *, /, ^)
+            check_call(f, one(T), one(S))
         end
         for f in (+, *)
-            check_metadata(f, one(T), true, Float32(2))
+            check_call(f, one(T), true, Float32(2))
         end
     end
     @test type_bound(infer_call(+, ValueInfo[scalar_info(Bool), scalar_info(Bool)]).value) == Int
@@ -83,9 +58,9 @@ end
 @testset "scalar and vector integer indexing" begin
     for x in ([2., 4., 6.], Int8[2,4,6], [true,false,true], trues(3),
               view([2.,4.,6.], :), view([2.,4.,6.,8.,10.], 1:2:5))
-        check_metadata(getindex, x, 2)
+        check_call(getindex, x, 2)
         for idx in (Int[], [1], [3,1,3], Int8[2,1], view([3,2,1], :))
-            check_metadata(getindex, x, idx)
+            check_call(getindex, x, idx)
         end
     end
     source = vector_info(Float64; container_type=AbstractVector{Float64})
@@ -103,29 +78,11 @@ end
 end
 
 @testset "literal powers preserve Julia's special semantics" begin
-    types = (Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16,
-             UInt32, UInt64, UInt128, Float16, Float32, Float64)
-    for T in types, p in (-3, -2, -1, 0, 1, 2, 3, 4)
-        args = ValueInfo[known_info(^), scalar_info(T), known_info(Val(p))]
-        result = infer_call(Base.literal_pow, args)
-        actual = Base.literal_pow(^, one(T), Val(p))
-        @test result.status == :supported
-        @test type_bound(result.value) == typeof(actual)
-        @test value_axes(result.value) == axes(actual)
-        scalar_broadcast = infer_call(broadcast, ValueInfo[known_info(Base.literal_pow); args])
-        @test scalar_broadcast.status == :supported
-        @test type_bound(scalar_broadcast.value) == typeof(broadcast(Base.literal_pow, ^, one(T), Val(p)))
-        for n in (0, 1, 3)
-            x = fill(one(T), n)
-            for input in (x, view(x, :))
-                operands = ValueInfo[known_info(Base.literal_pow), known_info(^), value_info(input), known_info(Val(p))]
-                br = infer_call(broadcast, operands)
-                y = broadcast(Base.literal_pow, ^, input, Val(p))
-                @test br.status == :supported
-                @test y isa type_bound(br.value)
-                @test element_type(br.value) == eltype(y)
-                @test value_axes(br.value) == axes(y)
-            end
+    for T in MACHINE_TYPES, p in (-3, -2, -1, 0, 1, 2, 3, 4)
+        check_call(Base.literal_pow, ^, one(T), Val(p); exact_type=true)
+        check_call(broadcast, Base.literal_pow, ^, one(T), Val(p); exact_type=true)
+        for n in (0, 1, 3), input in (fill(one(T), n), view(fill(one(T), n), :))
+            check_call(broadcast, Base.literal_pow, ^, input, Val(p))
         end
     end
     literal = infer_call(broadcast, ValueInfo[known_info(Base.literal_pow), known_info(^),
@@ -157,19 +114,19 @@ end
         x = fill(one(T), n)
         for f in (+, -, *, /, ^)
             for y in (one(T), [one(T)], copy(x), view(copy(x), :))
-                check_broadcast_metadata(f, x, y)
+                check_call(broadcast, f, x, y)
             end
         end
         for f in (+, -, *, exp)
-            check_broadcast_metadata(f, x)
+            check_call(broadcast, f, x)
         end
-        check_broadcast_metadata(+, x, Float64(2))
-        check_broadcast_metadata(*, view(x, :), Float32(2))
-        check_metadata(sum, x)
-        check_metadata(sum, view(x, :))
+        check_call(broadcast, +, x, Float64(2))
+        check_call(broadcast, *, view(x, :), Float32(2))
+        check_call(sum, x)
+        check_call(sum, view(x, :))
     end
-    check_broadcast_metadata(+, true, true)
-    check_broadcast_metadata(*, [true], [false])
+    check_call(broadcast, +, true, true)
+    check_call(broadcast, *, [true], [false])
     partial = vector_info(Float64)
     for n in (0, 1, 3)
         r = infer_call(broadcast, ValueInfo[known_info(+), partial, vector_info(Float64, n)])
@@ -204,9 +161,9 @@ end
         @test value_axes(total.value) == axes(actual)
         @test value_length(shift) == n
         @test known_value(total.value) isa UnknownValue
-        check_metadata(vcat, alpha, x, b)
-        check_metadata(vcat, view(x,:), b)
-        check_metadata(vcat, true, trues(n), Int8[1])
+        check_call(vcat, alpha, x, b)
+        check_call(vcat, view(x,:), b)
+        check_call(vcat, true, trues(n), Int8[1])
     end
     r = infer_call(vcat, ValueInfo[scalar_info(Float64), vector_info(Float64)])
     @test value_rank(r.value) == 1 && value_length(r.value) === nothing
