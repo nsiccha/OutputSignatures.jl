@@ -27,10 +27,10 @@
             row = flip(v)
             for xs in ((a, row, v), (a, row, v, 0.5), (0.5, a, row, v),
                        (b, a, row, v), (a, row, ones(len, 2), u))
-                result, actual = check_call(*, xs...)
+                result, y = check_call(*, xs...)
                 @test value_axes(result.value) == axes(a)
                 shifted = infer_call(broadcast, ValueInfo[known_info(+), result.value, value_info(u)])
-                @test value_axes(shifted.value) == axes(actual .+ u)
+                @test value_axes(shifted.value) == axes(y .+ u)
             end
             prefix = infer_call(*, ValueInfo[value_info(a), value_info(row)])
             if width == 1
@@ -82,12 +82,12 @@ end
     # bound. Indexing must not turn it into the exact eltype Any.
     for flip in (adjoint, transpose), x in (BigFloat[1, 2], Real[1, 2.0])
         parts = (flip(x), 3.0)
-        row, actual_row = check_call(hcat, parts...; status=:unknown, family=true)
+        row, whole = check_call(hcat, parts...; status=:unknown, family=true)
         for indices in ((:, :), (:, [3, 1]), (:, Int[]))
             result = infer_call(getindex, ValueInfo[row.value; known_info.(indices)...])
-            actual = getindex(actual_row, indices...)
-            test_facts(() -> "partial row$indices", result.value, actual; exact=false, family=true)
-            @test axes(actual) == value_axes(result.value)
+            y = getindex(whole, indices...)
+            test_facts(() -> "partial row$indices", result.value, y; exact=false, family=true)
+            @test axes(y) == value_axes(result.value)
         end
     end
 end
@@ -122,9 +122,9 @@ end
         row = flip(x)
         for I in signed_types, indices in (I[], I[3, 1], reshape(I[3, 1], 1, 2))
             known = I === Int && indices isa Vector
-            result, actual = check_call(getindex, row, :, indices; status=known ? :supported : :unknown)
+            result, y = check_call(getindex, row, :, indices; status=known ? :supported : :unknown)
             if indices isa Vector
-                @test value_axes(result.value) == axes(actual)
+                @test value_axes(result.value) == axes(y)
                 if !known
                     @test result.value.family === :unknown
                     # The gathered result can be a matrix or a row vector;
