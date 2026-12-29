@@ -78,20 +78,26 @@ _axis(@nospecialize(a)) =
 """
     array_info(T, dims...; container_type=Array{T,length(dims)})
 
-Describe an ordinary one-based Base array with element type `T` and rank
-`length(dims) ≥ 1`. Each dimension is a nonnegative length, a
+Describe an ordinary one-based Base array of rank `N = length(dims) ≥ 1`.
+Each dimension is a nonnegative length, a
 [`SymbolicAxis`](@ref), or `nothing` (unknown length).
-`container_type=AbstractArray{T,N}` permits an unavailable dense array or
-ordinary view without claiming a concrete container. This constructor
-*asserts* standard Base indexing and broadcast semantics independently of that
-type bound. It must not describe an arbitrary custom AbstractArray.
+
+The default `Array{T,N}` and `AbstractArray{T,N}` (which also permits views)
+both specify the exact element type `T`. For nonconcrete `T`, use
+`container_type=AbstractArray{<:T,N}` or a subtype to give an upper bound.
+For concrete `T`, the container must be a subtype of `AbstractArray{T,N}`.
+
+This constructor *asserts* standard Base indexing and broadcast semantics
+independently of the type bound. It must not describe an arbitrary custom array.
 `value_info(x)` checks this family for actual inputs.
 """
 function array_info(T::Type, dims...; container_type::Type=Array{T,length(dims)})
     isempty(dims) && throw(ArgumentError("array_info requires rank ≥ 1; use scalar_info for scalars"))
-    container_type <: AbstractArray{T,length(dims)} ||
-        throw(ArgumentError("container_type must be a subtype of AbstractArray{T,$(length(dims))}"))
-    ValueInfo(container_type, T, map(_axis, dims), UnknownValue(), :standard_array)
+    N = length(dims)
+    bound = isconcretetype(T) ? AbstractArray{T,N} : AbstractArray{<:T,N}
+    container_type <: bound ||
+        throw(ArgumentError("container_type must be a subtype of $bound, got $container_type"))
+    _array_result(T, map(_axis, dims); container_type)
 end
 
 """
@@ -100,6 +106,8 @@ end
 [`array_info`](@ref) for a vector. `n` is a nonnegative length, a
 [`SymbolicAxis`](@ref), or `nothing`. For example,
 `container_type=AbstractVector{T}` describes an unavailable vector view.
+Use `vector_info(Any, n; container_type=AbstractVector)` when the element
+type is unknown. The default `vector_info(Any, n)` specifies `Vector{Any}`.
 """
 vector_info(T::Type, n=nothing; container_type::Type=Vector{T}) =
     array_info(T, n; container_type)
@@ -108,6 +116,8 @@ vector_info(T::Type, n=nothing; container_type::Type=Vector{T}) =
     matrix_info(T, m=nothing, n=nothing; container_type=Matrix{T})
 
 [`array_info`](@ref) for a matrix with `m` rows and `n` columns.
+For example, `matrix_info(Real, m, n; container_type=AbstractMatrix{<:Real})`
+allows any real element type.
 """
 matrix_info(T::Type, m=nothing, n=nothing; container_type::Type=Matrix{T}) =
     array_info(T, m, n; container_type)
