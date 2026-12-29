@@ -1,10 +1,10 @@
 include("shape_checks.jl")
 
 struct MetadataCustomVector <: AbstractVector{Float64}
-    values::Vector{Float64}
+    n::Int
 end
-Base.size(x::MetadataCustomVector) = size(x.values)
-Base.getindex(x::MetadataCustomVector, i::Int) = x.values[i]
+Base.size(x::MetadataCustomVector) = (x.n,)
+Base.getindex(::MetadataCustomVector, ::Int) = error("metadata read a cell")
 
 struct MetadataCustomNumber <: Number end
 const metadata_custom_calls = Ref(0)
@@ -37,6 +37,51 @@ Base.:+(::MetadataCustomNumber, ::MetadataCustomNumber) =
     abstract_view = vector_info(Float64, 3; container_type=AbstractVector{Float64})
     @test type_bound(abstract_view) === AbstractVector{Float64}
     @test value_axes(abstract_view) == (Base.OneTo(3),)
+end
+
+@testset "standard arrays with an element type bound" begin
+    @test type_bound(vector_info(Any, 4)) === Vector{Any}
+    @test type_bound(matrix_info(Real, 2, 3)) === Matrix{Real}
+    axis = SymbolicAxis(:(axes(t, 1)))
+    for dim in (0, 1, 4, axis, nothing)
+        v = vector_info(Any, dim; container_type=AbstractVector)
+        totals = infer_call(broadcast, ValueInfo[known_info(sum), v])
+        scaled = infer_call(broadcast, ValueInfo[known_info(*), known_info(1), v])
+        slice = infer_call(getindex, ValueInfo[v, known_info(:)])
+        @test totals.status === scaled.status === :unknown
+        @test slice.status === :supported
+        expected_axis = dim isa Int ? Base.OneTo(dim) : dim
+        infos = (v, totals.value, scaled.value, slice.value)
+        for info in infos
+            @test type_bound(info) == AbstractVector
+            @test element_type(info) === Any
+            @test value_axes(info) == (expected_axis,)
+        end
+        n = dim isa Int ? dim : 4
+        lengths = Dict(axis.name => n)
+        for x in (ones(n), fill([1.0, 2.0], n))
+            for (info, y) in zip(infos, (x, sum.(x), 1 .* x, x[:]))
+                test_facts(() -> "outer axis of $(typeof(x))", info, y, lengths;
+                           exact=false, family=true)
+            end
+        end
+    end
+
+    m = matrix_info(Real, 2, 3; container_type=AbstractMatrix{<:Real})
+    @test type_bound(m) == AbstractMatrix{<:Real}
+    @test element_type(m) === Real
+    test_facts(() -> "real matrix", m, ones(Int, 2, 3); exact=false, family=true)
+    a = array_info(Real, 2, 1, 3; container_type=Array{Float64,3})
+    @test type_bound(a) === Array{Float64,3}
+    @test element_type(a) === Real
+    test_facts(() -> "rank three", a, ones(2, 1, 3); exact=false, family=true)
+
+    # The container must guarantee the rank and element bound. A concrete
+    # element type is exact, even for an empty vector with bottom eltype.
+    @test_throws ArgumentError vector_info(Any, 4; container_type=AbstractMatrix)
+    @test_throws ArgumentError vector_info(Real, 4; container_type=AbstractVector)
+    @test_throws ArgumentError vector_info(Real, 4; container_type=Vector{String})
+    @test_throws ArgumentError vector_info(Float64, 0; container_type=Vector{Union{}})
 end
 
 @testset "scalar rules agree with Base type semantics" begin
@@ -187,10 +232,16 @@ end
     n = scalar_info(MetadataCustomNumber)
     @test infer_call(+, ValueInfo[n,n]).status == :unknown
     @test metadata_custom_calls[] == 0
-    custom = value_info(MetadataCustomVector([1.,2.]))
+    custom = value_info(MetadataCustomVector(2))
     @test value_length(custom) == 2
     @test infer_call(getindex, ValueInfo[custom, scalar_info(Int)]).status == :unknown
     @test infer_call(broadcast, ValueInfo[known_info(+), custom, v]).status == :unknown
+    generic = ValueInfo(type_bound=AbstractVector, axes=value_axes(custom))
+    for input in (generic, custom)
+        result = infer_call(broadcast, ValueInfo[known_info(sum), input])
+        @test result.status === :unknown
+        @test value_axes(result.value) === nothing
+    end
     @test infer_call(sum, ValueInfo[v]; kwargs=Pair{Symbol,ValueInfo}[:init=>known_info(0.0)]).status == :unknown
     @test infer_call(vcat, ValueInfo[v]; kwargs=Pair{Symbol,ValueInfo}[:dims=>known_info(1)]).status == :unknown
     @test infer_call(sum, ValueInfo[ValueInfo()]).status == :unknown

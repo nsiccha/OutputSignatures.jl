@@ -12,6 +12,14 @@ Set the minimum version your package needs in `[compat]`. For example,
 `OutputSignatures = "0.1.6"` admits later 0.1 releases but excludes 0.2.
 Use `"0.1.6, 0.2"` if both lines work, or `"0.2"` if you require 0.2.0.
 
+## 0.2.2
+
+- `array_info`, `vector_info` and `matrix_info` accept an element type
+  upper bound with a compatible explicit container. For example,
+  `vector_info(Any, n; container_type=AbstractVector)` preserves the outer
+  axis through broadcasts even when the element type is unknown.
+  The default `vector_info(Any, n)` still describes a `Vector{Any}`.
+
 ## 0.2.1
 
 - `vec` of an array with a known empty axis has length 0 even when another

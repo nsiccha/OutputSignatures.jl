@@ -79,10 +79,30 @@ stretches: a symbolic axis may itself have length 1, so only a single
 distinct name among singletons stays named. `n .+ n` is `n`, `n .+ 3` is 3,
 but `n .+ p` and `n .+ unknown` have unknown length.
 
-`array_info(T, dims...; container_type=AbstractArray{T,N})` supports
-unavailable ordinary views, such as a view of packed parameters. It explicitly
-asserts **standard Base indexing and broadcast semantics** separately from its
-Julia type bound. Do not use it to bless arbitrary custom arrays. `value_info`
+**Array type bounds.** If a vector may hold numbers or vectors, you can
+describe its outer axis without knowing the element type or reading any cells.
+
+```julia
+n = SymbolicAxis(:(axes(t, 1)))
+v = vector_info(Any, n; container_type=AbstractVector)
+r = infer_call(broadcast, ValueInfo[known_info(sum), v])  # sum.(v)
+r.status                     # :unknown
+element_type(r.value)        # Any
+value_axes(r.value) == (n,)  # true
+```
+
+This bound includes both `Vector{Float64}` and `Vector{Vector{Float64}}`.
+The default `vector_info(Any, n)` describes exactly `Vector{Any}`, which
+includes neither. For a narrower bound, use
+`vector_info(Real, n; container_type=AbstractVector{<:Real})`.
+The same rule applies at any rank.
+For nonconcrete `T`, the container must be a subtype of `AbstractArray{<:T,N}`.
+For concrete `T`, it must be a subtype of `AbstractArray{T,N}`.
+
+All three array constructors assert **standard Base indexing and broadcast
+semantics** separately from the Julia type bound. Use
+`container_type=AbstractArray{T,N}` for an unavailable ordinary view with
+element type `T`. For arbitrary custom arrays, use `value_info(x)`. It
 recognizes dense and bit arrays, ordinary `SubArray` views of Base arrays with
 scalar/range/slice indices, and (with LinearAlgebra loaded) their adjoints and
 transposes. Custom arrays retain type/axes facts but receive no
